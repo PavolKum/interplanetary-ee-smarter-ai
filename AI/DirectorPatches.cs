@@ -1894,7 +1894,7 @@ namespace InterplanetaryAI
                     // v0.17: build-up only, ending by the war (Pavol's timing), then SSTAR; still leaves the Jamming room.
                     int duration = p.duration != null && p.duration.IsValueSet ? p.duration.Value : 6;
                     if (!SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
-                        Plugin.RareMaterialEndLead.Value, d.War)) return false;
+                        Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound)) return false;
                 }
                 return leavesJamming;
             }

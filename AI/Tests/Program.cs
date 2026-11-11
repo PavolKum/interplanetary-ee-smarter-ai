@@ -1655,6 +1655,11 @@ namespace InterplanetaryAI.Tests
             Check(!SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 20, 3, false), "endLead 3: T12 + 6 = T18 > T17");
             Check(SlotPolicy.RareMaterialAllowed(0, 2, 11, 6, 20, 3, false), "endLead 3: T11 + 6 = T17 is fine");
             Check(!SlotPolicy.RareMaterialAllowed(0, 0, 5, 6, 20, 0, false), "max 0: off");
+            // v0.23: material-bound overrides the timing rule and the war cutoff, never the cap.
+            Check(SlotPolicy.RareMaterialAllowed(0, 2, 23, 6, 17, 0, true, true), "material-bound at T23 in war: allowed (m30 Pris)");
+            Check(SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 17, 0, false, true), "material-bound at T12 with war at T17: allowed");
+            Check(!SlotPolicy.RareMaterialAllowed(2, 2, 23, 6, 17, 0, true, true), "material-bound but at the cap: no");
+            Check(!SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 17, 0, false, false), "not material-bound, T12 + 6 > T17: no");
         }
 
         private static void V0162Rules()

@@ -9,6 +9,7 @@ Exit code: 1 if any gate FAILs, else 0.
 """
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 
@@ -66,6 +67,12 @@ def smart_ais(rows, only=None):
 
 def by(rows, e, ai):
     return [r for r in rows if r.get("e") == e and r.get("ai") == ai]
+
+
+def build_version(build):
+    """(major, minor) of a build stamp such as 0.23.0+ef13964; (0, 0) when it does not parse (Gemini v0.23 #3)."""
+    m = re.match(r"^v?(\d+)\.(\d+)", str(build or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
 
 def gate(results, name, status, detail):
@@ -163,7 +170,7 @@ def evaluate(rows, human="jogi", only=None):
 
     # v0.23 (council I8): earlier war. Primary metric: weapons aimed at the human on fired volleys through T26 (the firing
     # plan; "first volley earlier" alone is an identity), mean per smart AI. Predeclared 2026-11-11 before the first match.
-    v23 = [r for r in inits if str(r.get("build", "")) >= "0.23"]
+    v23 = [r for r in inits if build_version(r.get("build")) >= (0, 23)]
     fires = [r for r in rows if r.get("e") == "fire" and r.get("ai") in ais and r.get("firingHits", 0) + r.get("firingMisses", 0) > 0]
     early = [r for r in fires if r["t"] <= 26]
     aimed = sum((r.get("primaryByTarget") or {}).get(human, 0) for r in early) / max(1, len(ais))
@@ -416,6 +423,7 @@ def selftest():
     checks.append(("40 aimed by T26 FAILs I8", status(late, i8) == "FAIL"))
     checks.append(("120 aimed by T26 PASSes I8", status(late + [vol(19, 40), vol(20, 40)], i8) == "PASS"))
     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
+    checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
     i9b = "I9b land plants stranded at sea"
     strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}

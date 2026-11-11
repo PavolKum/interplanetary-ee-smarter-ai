@@ -23,3 +23,4 @@ waterfirst-idle	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 
 power-draw-off	Brain/Memory.cs	if (preferPower && power >= 0) return power;	;	the power draw picks the weakest power plant
 power-as-weapon	Brain/Memory.cs	return c.IsCity ? 0 : c.IsPower ? 2 : 1;	return c.IsCity ? 0 : 1;	the weapon draw still picks the weapon
 kind-draw-order	Brain/Memory.cs	if (draw < powerShare) return 2;	if (draw < powerShare) return 1;	share draw
+rare-bound-off	Brain/Tempo.cs	if (materialBound) return true;	;	material-bound at T23 in war

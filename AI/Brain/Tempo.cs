@@ -46,9 +46,14 @@ namespace InterplanetaryAI.Brain
         // you'll need the energy, then you need to flip to lossless energy transfer." A copy may start only if it ends by
         // warTurn - endLead and the war has not started; up to `max` at once (match 17's five copies took the Jamming slots,
         // so the Jamming room rule still applies on top).
-        public static bool RareMaterialAllowed(int activeOrQueued, int max, int turn, int duration, int warTurn, int endLead, bool warStarted)
+        // v0.23 (Gemini v0.23 #2): a material-bound AI may run it at any time, war included. The timing rule alone kept it out
+        // of matches 28-30 entirely, while material was what stopped the AI turning energy into guns.
+        public static bool RareMaterialAllowed(int activeOrQueued, int max, int turn, int duration, int warTurn, int endLead, bool warStarted,
+            bool materialBound = false)
         {
-            if (warStarted || max <= 0 || activeOrQueued >= max) return false;
+            if (max <= 0 || activeOrQueued >= max) return false;
+            if (materialBound) return true;
+            if (warStarted) return false;
             return turn + Math.Max(1, duration) <= warTurn - Math.Max(0, endLead);
         }
     }

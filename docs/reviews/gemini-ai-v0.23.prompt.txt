@@ -1,0 +1,15 @@
+You are reviewing a change to a BepInEx/HarmonyX mod ("Smarter AI") for the game Interplanetary Enhanced Edition. Read-only: do not edit files, do not run builds. Shell commands are unavailable to you; use file reading only. Read the diff in docs/reviews/v0.23.diff (v0.22.0 at commit dcc2506 -> v0.23.0) and the surrounding code it touches in AI/Patches.cs (SecondPhasePrefix, AddStrikeCandidates, LogStrike), AI/Brain/Memory.cs (StrikeCandidate, VolleyPlanner), AI/Brain/Tempo.cs (WarStart), AI/DirectorPatches.cs (WarTurnFor, uses of d.WarTurn), AI/Plugin.cs (config binding and the ConfigMigratedTo chain) and AI/tools/verify_gates.py.
+
+v0.23 has two changes:
+1. Earlier war (council item I8): Director.WarFallbackTurn default 20 -> 17, with a one-time migration of an unchanged 20 ("0.16.1" -> "0.23" step in Plugin.cs). War still starts at WarFromTurn (16) when Orbital Assembly is researched and energy income >= WarMinIncome.
+2. Guided strikes at power plants: visible buildings of functionality type YieldEnergy become a third kind of second-phase strike candidate. One random draw picks the preferred kind (Strikes.PowerBuildingShare 0.5 first, then WeaponBuildingShare 0.25, else city); with no candidate of that kind the order is city, weapon, power. PrecisionStrike mode keeps cities.
+Plus a gate (I8: weapons aimed at the human on fired volleys through T26, target 110 per smart AI).
+
+Questions, in priority order:
+A. Migration: can the new step fail to run, run twice, or change a value the user set on purpose? What happens on a fresh config (ConfigMigratedTo empty) and on a config already at "0.16.1"? Does anything else compare ConfigMigratedTo to "0.16.1"?
+B. Earlier war side effects: list every place that reads the war turn or WarFallbackTurn (defense floor, reserve, Rare Material timing via SlotPolicy.RareMaterialAllowed, retaliation latch "not evaluated at or after the scheduled war turn", upkeep caps, strategy gates). Does moving it to 17 break an assumption, for example a Rare Material project that must end before war, or tests/gates that hard-code 20?
+C. Power strikes: is GetBuildingsByType(YieldEnergy) the right set (does it include cities or buildings that also distribute power)? Could a building appear twice in the candidate list (a weapon that also yields energy), and does that matter for the ledger? Is BuildingDamage the right damage figure for a plant? Does the fairness rule hold (only currently Visible, intact buildings)? Any index mismatch between `buildings` and `candidates` after the new block?
+D. VolleyPlanner.Pick / Kind: any input where the result is wrong or changes v0.22 behaviour when PowerBuildingShare = 0?
+E. Gate I8: can it pass when it should fail? (It compares the init record's build string with ">= 0.23" as a string.)
+
+Output: a markdown report. Start with a line "verdict: ship" or "verdict: ship with fixes" or "verdict: do not ship". Then numbered findings, each with severity (blocker / major / minor), file:line, the failure scenario, and a suggested fix. Do not quote more than 3 consecutive lines from decompiled/ (copyrighted); describe it instead.
