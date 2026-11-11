@@ -208,6 +208,7 @@ namespace InterplanetaryAI.Brain
     public sealed class StrikeCandidate
     {
         public bool IsCity;
+        public bool IsPower;       // v0.23: an energy-producing building (not a city, not a weapon)
         public bool Shadow;
         public float Durability;   // population for cities, HP otherwise
         public float Allocated;    // damage already reserved on it this volley
@@ -218,21 +219,37 @@ namespace InterplanetaryAI.Brain
         // Cities first unless the weapon share draw says otherwise: among targets not yet full, the one with the least
         // durability left after reservations (finish kills first). When every target of a kind is full, the least
         // over-reserved one of that kind. -1 when there are no candidates.
-        public static int Pick(IList<StrikeCandidate> candidates, float overkill, bool preferWeapon)
+        // v0.23: `preferPower` (its own share draw, checked first) picks the weakest visible power plant. Community
+        // advice with the most independent sources, and what the human does to the AI (m30: Pris 26.5k -> 3.7k energy).
+        // With no candidate of the preferred kind the order is city, weapon, power.
+        public static int Pick(IList<StrikeCandidate> candidates, float overkill, bool preferWeapon, bool preferPower = false)
         {
-            int city = Best(candidates, true, overkill), weapon = Best(candidates, false, overkill);
+            int city = Best(candidates, 0, overkill), weapon = Best(candidates, 1, overkill), power = Best(candidates, 2, overkill);
+            if (preferPower && power >= 0) return power;
             if (preferWeapon && weapon >= 0) return weapon;
-            return city >= 0 ? city : weapon;
+            return city >= 0 ? city : weapon >= 0 ? weapon : power;
         }
 
-        private static int Best(IList<StrikeCandidate> candidates, bool cities, float overkill)
+        // v0.23: one draw in [0,1) decides the preferred kind: power below powerShare, then weapon, else city.
+        public static int Kind(double draw, float powerShare, float weaponShare)
+        {
+            if (draw < powerShare) return 2;
+            return draw < powerShare + weaponShare ? 1 : 0;
+        }
+
+        private static int KindOf(StrikeCandidate c)
+        {
+            return c.IsCity ? 0 : c.IsPower ? 2 : 1;
+        }
+
+        private static int Best(IList<StrikeCandidate> candidates, int kind, float overkill)
         {
             int open = -1, full = -1;
             float openLeft = float.MaxValue, fullOver = float.MaxValue;
             for (int i = 0; i < candidates.Count; i++)
             {
                 StrikeCandidate c = candidates[i];
-                if (c == null || c.IsCity != cities || c.Durability <= 0f) continue;
+                if (c == null || KindOf(c) != kind || c.Durability <= 0f) continue;
                 float left = c.Durability * Math.Max(1f, overkill) - c.Allocated;
                 if (left > 0f)
                 {

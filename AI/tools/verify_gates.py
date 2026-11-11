@@ -19,6 +19,8 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
 LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
 WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
 LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
+EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
+EARLY_WAR_TARGET = 110.0   # predeclared 2026-11-11: +25% on the baseline
 STRANDED_LIMIT = 1  # v0.22 I9b (Gemini v0.22 #5): land plants given up with only water anchors, per match (m29: 7)
 
 
@@ -158,6 +160,28 @@ def evaluate(rows, human="jogi", only=None):
              % (sum(r.get("waterFirstPlants", 0) for r in v22), len(links), dict(outcome)))
     else:
         gate(res, "I9b land plants stranded at sea", "UNTESTED", "before v0.22")
+
+    # v0.23 (council I8): earlier war. Primary metric: weapons aimed at the human on fired volleys through T26 (the firing
+    # plan; "first volley earlier" alone is an identity), mean per smart AI. Predeclared 2026-11-11 before the first match.
+    v23 = [r for r in inits if str(r.get("build", "")) >= "0.23"]
+    fires = [r for r in rows if r.get("e") == "fire" and r.get("ai") in ais and r.get("firingHits", 0) + r.get("firingMisses", 0) > 0]
+    early = [r for r in fires if r["t"] <= 26]
+    aimed = sum((r.get("primaryByTarget") or {}).get(human, 0) for r in early) / max(1, len(ais))
+    first = min([r["t"] for r in fires if (r.get("primaryByTarget") or {}).get(human, 0) > 0] or [0])
+    last_t = max([r.get("t", 0) for r in rows if isinstance(r.get("t"), int)] or [0])
+    if not v23:
+        gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "before v0.23 (this log: %.0f per AI, first volley T%d)" % (aimed, first))
+    elif last_t < 26:
+        gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "the match ended before T26")
+    else:
+        gate(res, "I8 weapons aimed at the human by T26", "PASS" if aimed >= EARLY_WAR_TARGET else "FAIL",
+             "%.0f per AI (target %.0f, baseline %.0f); first volley at the human T%d" % (aimed, EARLY_WAR_TARGET, EARLY_WAR_BASELINE, first))
+    strikes = [r for r in rows if r.get("e") == "strike" and r.get("ai") in ais]
+    if strikes:
+        kinds = defaultdict(int)
+        for r in strikes:
+            kinds[r.get("building")] += 1
+        gate(res, "INFO guided strikes by target kind", "INFO", str(dict(kinds)))
 
     # I2 retaliation latch: no war -> peace after a latch, per AI; opportunity = an AI that latched
     latched_ais, flips, drops = 0, [], []
@@ -385,6 +409,14 @@ def selftest():
     i9 = "I9 land placements given up per AI-turn"
     many = [base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_SolarPlant": 3}), base[2], base[3]]
     checks.append(("3 solar given up in 1 AI-turn FAILs I9", status(many, i9) == "FAIL"))
+    i8 = "I8 weapons aimed at the human by T26"
+    v23init = dict(base[0], build="0.23.0+abc")
+    vol = lambda t, n: {"e": "fire", "ai": "X", "t": t, "firingHits": n, "firingMisses": 0, "primaryByTarget": {"jogi": n}}
+    late = [v23init, base[1], base[2], base[3], vol(24, 20), vol(25, 20), dict(base[2], t=27)]
+    checks.append(("40 aimed by T26 FAILs I8", status(late, i8) == "FAIL"))
+    checks.append(("120 aimed by T26 PASSes I8", status(late + [vol(19, 40), vol(20, 40)], i8) == "PASS"))
+    checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
+    checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
     i9b = "I9b land plants stranded at sea"
     strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}
     wet = dict(base[1], placeSearchesStarted=1, unpoweredWater=3, unpoweredLand=0)

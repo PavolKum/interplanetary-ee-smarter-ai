@@ -20,3 +20,6 @@ medium-widen-early	Brain/Coverage.cs	if (triedSteps >= widenAfter) continue;	if 
 waterfirst-off	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return false;	only offshore mines unpowered
 waterfirst-mixed	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredWater > 0;	one unpowered land building
 waterfirst-idle	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredLand == 0;	nothing unpowered
+power-draw-off	Brain/Memory.cs	if (preferPower && power >= 0) return power;	;	the power draw picks the weakest power plant
+power-as-weapon	Brain/Memory.cs	return c.IsCity ? 0 : c.IsPower ? 2 : 1;	return c.IsCity ? 0 : 1;	the weapon draw still picks the weapon
+kind-draw-order	Brain/Memory.cs	if (draw < powerShare) return 2;	if (draw < powerShare) return 1;	share draw

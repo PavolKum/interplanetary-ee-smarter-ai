@@ -358,6 +358,27 @@ namespace InterplanetaryAI.Tests
             c1.Allocated = 800;
             Check(VolleyPlanner.Pick(list, 1.25f, false) == 0, "all cities full: the least over-reserved (450-375=75 vs 800-750=50 -> city 600)");
             Check(VolleyPlanner.Pick(new List<StrikeCandidate>(), 1.25f, false) == -1, "no candidates: -1 (native)");
+
+            // v0.23: power plants as a third kind of guided-strike target.
+            var s1 = new StrikeCandidate { IsCity = true, Durability = 600 };
+            var g1 = new StrikeCandidate { Durability = 330 };
+            var p1 = new StrikeCandidate { IsPower = true, Durability = 400 };
+            var p2 = new StrikeCandidate { IsPower = true, Durability = 250 };
+            var mixed = new List<StrikeCandidate> { s1, g1, p1, p2 };
+            Check(VolleyPlanner.Pick(mixed, 1.25f, false, true) == 3, "the power draw picks the weakest power plant");
+            Check(VolleyPlanner.Pick(mixed, 1.25f, true, false) == 1, "the weapon draw still picks the weapon, not a plant");
+            Check(VolleyPlanner.Pick(mixed, 1.25f, false, false) == 0, "no draw: the city");
+            Check(VolleyPlanner.Pick(new List<StrikeCandidate> { s1, g1 }, 1.25f, false, true) == 0, "power drawn but none visible: the city");
+            Check(VolleyPlanner.Pick(new List<StrikeCandidate> { p1 }, 1.25f, false, false) == 0, "only a plant visible: the plant");
+            p2.Allocated = 320;
+            Check(VolleyPlanner.Pick(mixed, 1.25f, false, true) == 2, "250 x 1.25 reserved on the weak plant: the next plant");
+            Check(VolleyPlanner.Kind(0.49, 0.5f, 0.25f) == 2 && VolleyPlanner.Kind(0.5, 0.5f, 0.25f) == 1
+                && VolleyPlanner.Kind(0.74, 0.5f, 0.25f) == 1 && VolleyPlanner.Kind(0.75, 0.5f, 0.25f) == 0, "share draw: power < 0.5, weapon < 0.75, else city");
+            Check(VolleyPlanner.Kind(0.1, 0f, 0.25f) == 1 && VolleyPlanner.Kind(0.3, 0f, 0.25f) == 0, "power share 0 = the v0.22 draw");
+
+            // v0.23 (council I8): the fallback war turn moves from 20 to 17.
+            Check(WarStart.Turn(16, 17, false, 5000f, 12000f) == 17, "fallback 17: war at T17 without Orbital Assembly");
+            Check(WarStart.Turn(16, 17, true, 12000f, 12000f) == 16, "fallback 17: the fast path stays T16");
             Check(VolleyPlanner.Pick(new List<StrikeCandidate> { new StrikeCandidate { IsCity = true, Durability = 0 } }, 1.25f, false) == -1, "a dead city is no target");
             // v0.14.1 T22: 8 Missiles (200) at 11 visible weapons of 330 HP all went at one; now at most 3 per weapon.
             var weapons = new List<StrikeCandidate>();

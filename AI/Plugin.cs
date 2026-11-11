@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.22.0";
+        public const string VERSION = "0.23.0";
 
         internal static ManualLogSource Log;
 
@@ -44,6 +44,7 @@ namespace InterplanetaryAI
         internal static ConfigEntry<bool> FireMisses;
         internal static ConfigEntry<bool> SmartStrikes;
         internal static ConfigEntry<float> WeaponBuildingShare;
+        internal static ConfigEntry<float> PowerBuildingShare;       // v0.23
         internal static ConfigEntry<bool> DecisionLog;
         internal static ConfigEntry<bool> SuperweaponSavings;
         internal static ConfigEntry<float> SaveShare;
@@ -452,6 +453,8 @@ namespace InterplanetaryAI
                 "Guided second-phase strikes go for the visible city closest to destruction instead of a random visible building.");
             WeaponBuildingShare = Config.Bind("Strikes", "WeaponBuildingShare", 0.25f,
                 "Chance a guided strike goes for the weakest visible weapon building instead of a city.");
+            PowerBuildingShare = Config.Bind("Strikes", "PowerBuildingShare", 0.5f,
+                "v0.23: chance a guided strike goes for the weakest visible energy-producing building (drawn first; WeaponBuildingShare comes out of the rest). The human wins by cutting the AI's power (m30: 26.5k -> 3.7k energy), and the AI never did the same. 0 = v0.22 behaviour.");
 
             SuperweaponSavings = Config.Bind("Economy", "SuperweaponSavings", true,
                 "Once a superweapon is unlocked, save toward it and buy it (the native AI never saves, so it never builds one).");
@@ -716,8 +719,8 @@ namespace InterplanetaryAI
                 "v0.16 item 1: most simultaneous Electromagnetic Jamming projects (science x1.25 global each, 4 turns). Lane A's provisional ceiling, adopted by the facilitator.");
             JammingMinPlanScience = Config.Bind("Director", "JammingMinPlanScience", 1500,
                 "v0.16 item 1: Jamming is bought only while at least this much research-plan science remains.");
-            WarFallbackTurn = Config.Bind("Director", "WarFallbackTurn", 20,
-                "v0.16 item 4: war starts at WarFromTurn only when Orbital Assembly is researched and energy income is at least WarMinIncome; otherwise at this turn (v0.15 behaviour).");
+            WarFallbackTurn = Config.Bind("Director", "WarFallbackTurn", 17,
+                "v0.16 item 4: war starts at WarFromTurn only when Orbital Assembly is researched and energy income is at least WarMinIncome; otherwise at this turn. v0.23 (council I8): 20 -> 17. The human's Experimental Matter Control opening lands about T19 and relies on a quiet AI to T20 (m30: 7-9 defenses at T17-T18).");
             WarMinIncome = Config.Bind("Director", "WarMinIncome", 12000, "v0.16 item 4: energy income needed for the early war start (WarFromTurn).");
             IntelBudgetShare = Config.Bind("Director", "IntelBudgetShare", 0.1f,
                 "v0.16 item 5: intel construction and upgrade energy stays within this share of the energy credited so far (upkeep logged separately). Replaces the unconditional unseen-city escalation (Pavol's P2: no enemy city count is used).");
@@ -807,6 +810,12 @@ namespace InterplanetaryAI
                 // v0.16.1: IntelBatch is now the maximum of a budget-sized batch.
                 if (IntelBatch.Value == 3) { IntelBatch.Value = 8; Log.LogInfo("IntelBatch: 3 -> 8 (once; now the cap of a budget-sized batch)."); }
                 migrated.Value = "0.16.1";
+            }
+            if (migrated.Value == "0.16.1")
+            {
+                // v0.23 (council I8): the unchanged default moves once.
+                if (WarFallbackTurn.Value == 20) { WarFallbackTurn.Value = 17; Log.LogInfo("WarFallbackTurn: 20 -> 17 (once)."); }
+                migrated.Value = "0.23";
             }
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,

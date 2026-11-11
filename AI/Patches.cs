@@ -860,8 +860,14 @@ namespace InterplanetaryAI
                 ledger = VolleyLedger(me.PlayerID, GameManager.CurrentTurn);
                 AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.City), true, ledger, buildings, candidates);
                 AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.Weapon), false, ledger, buildings, candidates);
-                bool preferWeapon = !StrategyPatches.PrecisionStrike(me.PlayerID) && Plugin.Rng.NextDouble() < Plugin.WeaponBuildingShare.Value;
-                pick = VolleyPlanner.Pick(candidates, Plugin.VolleyOverkill.Value, preferWeapon);
+                // v0.23: visible energy producers as a third kind (the same visibility rule as cities and weapons).
+                int firstPower = candidates.Count;
+                if (Plugin.PowerBuildingShare.Value > 0f)
+                    AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy), false, ledger, buildings, candidates);
+                for (int i = firstPower; i < candidates.Count; i++) candidates[i].IsPower = true;
+                int kind = StrategyPatches.PrecisionStrike(me.PlayerID) ? 0
+                    : VolleyPlanner.Kind(Plugin.Rng.NextDouble(), Plugin.PowerBuildingShare.Value, Plugin.WeaponBuildingShare.Value);
+                pick = VolleyPlanner.Pick(candidates, Plugin.VolleyOverkill.Value, kind == 1, kind == 2);
                 if (pick < 0)
                 {
                     // v0.16 (Sol v0.16 F1): native fallback picks among non-Invisible cities (Shadow included). Use the
@@ -936,7 +942,7 @@ namespace InterplanetaryAI
                     .Str("weapon", weapon != null ? WeaponKey(weapon) : "").Str("wid", weapon != null && weapon.WeaponData != null ? weapon.WeaponData.id.Value : ""); // Sol v0.15 #10
                 if (target != null && c != null)
                 {
-                    j.Str("building", c.IsCity ? "city" : "weapon").Str("id", target.ObjectId.ToString()).Str("seen", c.Shadow ? "shadow" : "visible")
+                    j.Str("building", c.IsCity ? "city" : c.IsPower ? "power" : "weapon").Str("id", target.ObjectId.ToString()).Str("seen", c.Shadow ? "shadow" : "visible")
                         .Int("durability", (int)c.Durability).Int("allocatedBefore", (int)c.Allocated).Int("damage", (int)damage);
                 }
                 else
