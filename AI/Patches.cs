@@ -400,7 +400,7 @@ namespace InterplanetaryAI
             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.City)) if (IsVisibleIntact(me, b)) n++;
             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.Weapon)) if (IsVisibleIntact(me, b)) n++;
             if (Plugin.PowerBuildingShare.Value > 0f) // v0.23 (Gemini v0.23 #1): power plants are strike candidates too
-                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (IsVisibleIntact(me, b)) n++;
+                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (!b.IsCity && IsVisibleIntact(me, b)) n++;
             return n;
         }
 
@@ -917,6 +917,9 @@ namespace InterplanetaryAI
             foreach (BaseBuilding building in source)
             {
                 if (building == null) continue;
+                // v0.23.1 (match 31 T25): a city also yields energy, so it is in the YieldEnergy list, and a city has no hp
+                // stat (CurrentHP throws). Cities enter only through the city pass; no building is listed twice.
+                if (building.IsCity != isCity || buildings.Contains(building)) continue;
                 BuildingIntelVisibility vis = me.IntelHandler.GetBuildingVisibility(building);
                 float durability;
                 bool shadow = false;
