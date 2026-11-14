@@ -1884,6 +1884,10 @@ namespace InterplanetaryAI.Tests
             Check(!EconomyDirector.IsEnergyBound(25, 2175, false, 0.1f), "energy spent with no material glut: not energy-bound");
             Check(!EconomyDirector.IsEnergyBound(25, 0, true, 0.1f), "no energy budget recorded last turn: not energy-bound");
             Check(!EconomyDirector.IsEnergyBound(25, 2175, true, 0f), "energy-bound share 0 = off");
+            Check(EconomyDirector.PowerFirstWanted(3330f, 9014f, 2.5f), "m33 Core T17, 3.3k energy on 9.0k material: power first wanted");
+            Check(!EconomyDirector.PowerFirstWanted(22600f, 9014f, 2.5f), "power first stops at 2.5 x the material income");
+            Check(!EconomyDirector.PowerFirstWanted(3330f, 0f, 2.5f), "power first never on a dry planet");
+            Check(EconomyDirector.PowerFirstWanted(99999f, 1f, 0f), "power first limit 0 = none");
             Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 0) == 852, "power first: 40% of 2,130 energy");
             Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 800) == 52, "power first: 800 of it spent, 52 left");
             Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 900) == 0, "power first: room used up");

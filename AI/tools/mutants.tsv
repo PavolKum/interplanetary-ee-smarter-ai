@@ -32,3 +32,4 @@ energy-bound-ignores-glut	Brain/Director.cs	if (maxLeftShare <= 0f || lastEnergy
 energy-bound-always	Brain/Director.cs	return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;	return true;	53% unspent
 power-first-room-ignores-spent	Brain/Director.cs	return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));	return Math.Max(0, (int)(share * turnStartEnergy));	800 of it spent
 rare-balance-off	Brain/Tempo.cs	return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;	return true;	second copy
+power-first-wanted-always	Brain/Director.cs	return energyIncome < maxEnergyPerMaterial * materialIncome;	return true;	stops at 2.5

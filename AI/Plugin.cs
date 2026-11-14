@@ -352,6 +352,7 @@ namespace InterplanetaryAI
         internal static ConfigEntry<float> ExtractionFirstShare;     // v0.16.2
         internal static ConfigEntry<float> PowerFirstShare;          // v0.25
         internal static ConfigEntry<float> EnergyBoundLeftShare;     // v0.25
+        internal static ConfigEntry<float> PowerFirstMaxEnergyPerMaterial; // v0.25
         internal static ConfigEntry<float> RareMaterialMinEnergyPerMaterial; // v0.25
         internal static ConfigEntry<float> AntiNukeCityValue;
         internal static ConfigEntry<int> NukeMemoryTurns;
@@ -799,6 +800,8 @@ namespace InterplanetaryAI
                 "v0.16.2: with fewer free power slots than this, plants stay buyable while material binds or energy is in glut (a mine needs a slot), and a mine bought by the extraction-first step leaves this many slots for the defenses.");
             PowerFirstShare = Config.Bind("Director", "PowerFirstShare", 0.4f,
                 "v0.25: while energy binds (material banked in glut, last turn's energy spent), up to this share of the turn's energy goes to plants and energy yield upgrades before defenses and weapons. Match 33: Core kept 24 Floating Plants for eight turns on 3.3-4.0k energy while it banked 40k material. 0 = off.");
+            PowerFirstMaxEnergyPerMaterial = Config.Bind("Director", "PowerFirstMaxEnergyPerMaterial", 2.5f,
+                "v0.25: power first stops once the projected energy income reaches this many times the material income (and never runs with no material income). 0 = no limit.");
             EnergyBoundLeftShare = Config.Bind("Director", "EnergyBoundLeftShare", 0.1f,
                 "v0.25: energy binds when last turn ended with at most this share of its energy unspent while material is in glut (MaterialGlutRatio, MaterialGlutMin).");
             RareMaterialMinEnergyPerMaterial = Config.Bind("Director", "RareMaterialMinEnergyPerMaterial", 0.6f,

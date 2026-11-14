@@ -216,6 +216,16 @@ namespace InterplanetaryAI.Brain
             return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;
         }
 
+        // v0.25 (Terra v0.25 #1): the stopping rule. Power-first spending is kept out of the energy-glut signal, so without
+        // one the step would repeat every turn while material stays banked (v0.11.1 bought about 180 Floating Plants).
+        // Power first runs only while the projected energy income, this turn's queued plants included, is below
+        // maxEnergyPerMaterial x the material income (so not on a dry planet unless energy income is negative). max <= 0 = no limit.
+        public static bool PowerFirstWanted(float energyIncome, float materialIncome, float maxEnergyPerMaterial)
+        {
+            if (maxEnergyPerMaterial <= 0f) return true;
+            return energyIncome < maxEnergyPerMaterial * materialIncome;
+        }
+
         // v0.25: energy the power-first step may still spend this turn: up to share x the turn's energy.
         public static int PowerFirstRoom(float share, int turnStartEnergy, int spentThisTurn)
         {

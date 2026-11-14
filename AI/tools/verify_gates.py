@@ -206,10 +206,18 @@ def evaluate(rows, human="jogi", only=None):
     deep = [r for r in rows if r.get("e") == "economy" and r.get("ai") in ais and r.get("t", 99) <= 26
             and r.get("material", 0) >= GLUT_MIN and r.get("material", 0) >= GLUT_RATIO * max(1, r.get("energy", 0))]
     deep_detail = "%d AI-turns (limit %d; matches 31-33 had 13, 7, 9) %s" % (len(deep), GLUT_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in deep][:10])
+    # Terra v0.25 #4: a PASS needs economy records with both fields that reach T26.
+    eco_ok = [r for r in rows if r.get("e") == "economy" and r.get("ai") in ais and "material" in r and "energy" in r]
     if not v25:
         gate(res, "I11 material banked while energy is short", "UNTESTED", "before v0.25 (this log: %s)" % deep_detail)
+    elif not eco_ok or max(r.get("t", 0) for r in eco_ok) < 26:
+        gate(res, "I11 material banked while energy is short", "UNTESTED", "no economy records reaching T26 (%d records; %s)" % (len(eco_ok), deep_detail))
     else:
         gate(res, "I11 material banked while energy is short", "PASS" if len(deep) <= GLUT_LIMIT else "FAIL", deep_detail)
+    # The economy record is written before the defense reserve and repairs; the director spends from energyStart.
+    spend = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("t", 99) <= 26
+             and r.get("materialStart", 0) >= GLUT_MIN and r.get("materialStart", 0) >= GLUT_RATIO * max(1, r.get("energyStart", 0))]
+    gate(res, "INFO deep glut on the director's own budget", "INFO", "%d AI-turns through T26 (after the reserve and repairs)" % len(spend))
     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
     if pf:
         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
@@ -466,11 +474,14 @@ def selftest():
     v25init = dict(base[0], build="0.25.0+abc")
     eco = lambda t, m, e: {"e": "economy", "ai": "X", "t": t, "material": m, "energy": e}
     five = [eco(16, 15000, 3400), eco(17, 20000, 3300), eco(18, 26000, 3600), eco(19, 31000, 3600), eco(20, 37000, 3600)]
-    checks.append(("5 deep-glut turns FAIL I11", status([v25init, base[1]] + five + [base[2], base[3]], i11) == "FAIL"))
-    checks.append(("4 deep-glut turns PASS I11", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "PASS"))
-    checks.append(("a bank under twice the energy does not count for I11", status([v25init, base[1]] + five[:4] + [eco(20, 7000, 3600), base[2], base[3]], i11) == "PASS"))
-    checks.append(("glut after T26 does not count for I11", status([v25init, base[1]] + five[:4] + [eco(27, 37000, 3600), base[2], base[3]], i11) == "PASS"))
-    checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + [base[2], base[3]], i11) == "UNTESTED"))
+    end = [eco(26, 100, 3600)]
+    checks.append(("5 deep-glut turns FAIL I11", status([v25init, base[1]] + five + end + [base[2], base[3]], i11) == "FAIL"))
+    checks.append(("4 deep-glut turns PASS I11", status([v25init, base[1]] + five[:4] + end + [base[2], base[3]], i11) == "PASS"))
+    checks.append(("a bank under twice the energy does not count for I11", status([v25init, base[1]] + five[:4] + [eco(20, 7000, 3600)] + end + [base[2], base[3]], i11) == "PASS"))
+    checks.append(("glut after T26 does not count for I11", status([v25init, base[1]] + five[:4] + end + [eco(27, 37000, 3600), base[2], base[3]], i11) == "PASS"))
+    checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + end + [base[2], base[3]], i11) == "UNTESTED"))
+    checks.append(("I11 is UNTESTED when the economy records stop before T26", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "UNTESTED"))
+    checks.append(("I11 is UNTESTED with no economy records", status([v25init, base[1], base[2], base[3]], i11) == "UNTESTED"))
     i10 = "I10 idle energy while material-bound"
     v24init = dict(base[0], build="0.24.0+abc")
     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

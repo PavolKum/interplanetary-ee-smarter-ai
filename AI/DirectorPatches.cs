@@ -161,6 +161,9 @@ namespace InterplanetaryAI
             public int ExtractionFirstMaterial, ExtractionFirstBought;
             public bool EnergyBound;                // v0.25: material glut with last turn's energy spent
             public int PowerFirstEnergy, PowerFirstBought;
+            public readonly Dictionary<string, int> PowerFirstQueued = new Dictionary<string, int>(); // plant id -> queued by step 3e
+            public bool LastTurnEnded;              // v0.25: the turn before ran to its EndTurn (its energy left is known)
+            public int RareMaterialQueuedThisTurn;  // v0.25
             public float ExtractionCeiling = -1f;   // material income the planet sustains to PlanetGuardHorizonTurn (-1 unlimited)
             public readonly Dictionary<string, int> ExtractionFirstQueued = new Dictionary<string, int>(); // building id -> queued by step 2b
             public int EnergyAtStart;               // energy at construction start, before the defense reserve and repairs
@@ -382,7 +385,7 @@ namespace InterplanetaryAI
             }
             Dictionary<string, int> backoff = turn > d.Turn ? NextBackoff(d, Plugin.PlacementBackoffTurns.Value) : new Dictionary<string, int>();
             d = new DirectorState { WaterCooldownUntil = waterCooldown, Turn = turn, LastEnergyLeft = lastLeft, LastEnergyBudget = lastBudget,
-                LastMaterialLeft = lastMaterialLeft, LastMaterialBudget = lastMaterialBudget, BackoffUntil = backoff };
+                LastMaterialLeft = lastMaterialLeft, LastMaterialBudget = lastMaterialBudget, BackoffUntil = backoff, LastTurnEnded = ended };
             foreach (KeyValuePair<string, int> pair in lastAbandons) d.AbandonedLastTurn[pair.Key] = pair.Value;
             s_states[core.PlayerData.PlayerID] = d;
 
@@ -742,7 +745,9 @@ namespace InterplanetaryAI
             d.TurnStartEnergy = core.Resources.Energy;
             d.TurnStartMaterial = core.Resources.Material;
             // v0.25: energy binds (turn-start material glut, last turn's energy spent) -> the power-first step 3e.
+            // Terra v0.25 #5: only from a turn whose EndTurn recorded the energy left (an unfinished turn reads as 0 left).
             d.EnergyBound = Plugin.PowerFirstShare.Value > 0f && Plugin.MaterialGlutRatio.Value > 0f && d.Turn >= Plugin.MaterialBoundFromTurn.Value
+                && d.LastTurnEnded
                 && EconomyDirector.IsEnergyBound(d.LastEnergyLeft, d.LastEnergyBudget,
                     EconomyDirector.IsMaterialGlut(d.TurnStartMaterial, d.TurnStartEnergy, Plugin.MaterialGlutRatio.Value, Plugin.MaterialGlutMin.Value),
                     Plugin.EnergyBoundLeftShare.Value);
@@ -881,6 +886,7 @@ namespace InterplanetaryAI
             // binds, up to PowerFirstShare of the turn's energy goes to plants and energy yield upgrades before defenses and
             // weapons. After the anti-nuke and counter-defense steps, as extraction first is.
             if (d.EnergyBound && !d.FailedThisTurn.Contains("power-first")
+                && EconomyDirector.PowerFirstWanted(d.EnergyIncome, d.MaterialIncome, Plugin.PowerFirstMaxEnergyPerMaterial.Value) // Terra v0.25 #1
                 && EconomyDirector.PowerFirstRoom(Plugin.PowerFirstShare.Value, d.TurnStartEnergy, d.PowerFirstEnergy) > 0)
             {
                 if (TryEconomy(construction, core, economy, d, false, true)) return true;
@@ -1431,7 +1437,8 @@ namespace InterplanetaryAI
             if (powerFirst)
             {
                 // v0.25: the energy-binds step (3e): energy-only options (plants, energy yield upgrades), within PowerFirstRoom.
-                options.RemoveAll(o => !EconomyDirector.IsEnergyOnly(o));
+                // Terra v0.25 #6: an option that costs no energy never uses up the room, so it could repeat without end.
+                options.RemoveAll(o => !EconomyDirector.IsEnergyOnly(o) || o.Energy <= 0);
                 powerRoom = EconomyDirector.PowerFirstRoom(Plugin.PowerFirstShare.Value, d.TurnStartEnergy, d.PowerFirstEnergy);
                 if (options.Count == 0 || powerRoom <= 0) return false;
             }
@@ -1484,7 +1491,13 @@ namespace InterplanetaryAI
                         d.PlanetDrain += Math.Max(0f, best.PlanetDrainAdd); // v0.16.1
                     }
                     // v0.25: power-first energy is an investment, not unspent energy (it must not read as energy glut next turn).
-                    if (powerFirst) { d.PowerFirstEnergy += best.Energy; d.PowerFirstBought++; }
+                    if (powerFirst)
+                    {
+                        d.PowerFirstEnergy += best.Energy;
+                        d.PowerFirstBought++;
+                        // Terra v0.25 #2: a plant can still be refunded if its placement fails (Abandon reverses this).
+                        if (best.Kind == OptionKind.Plant) Increment(d.PowerFirstQueued, best.Id);
+                    }
                     else if (EconomyDirector.IsEnergyOnly(best)) d.PowerEnergySpent += best.Energy;
                     if (extractionFirst)
                     {
@@ -1928,7 +1941,10 @@ namespace InterplanetaryAI
                     bool allowed = SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
                         Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound);
                     // v0.25: not while it would leave energy income under RareMaterialMinEnergyPerMaterial x material income.
-                    allowed = allowed && SlotPolicy.RareMaterialBalanced(d.EnergyIncome, d.MaterialIncome, FloatValue(p.turn_yield_energy_multiplier_global, 1f),
+                    // Terra v0.25 #3: one copy a turn. A queued copy enters d.MaterialIncome scaled by the planet factor, so a
+                    // second copy the same turn would be tested against too little material; next turn the game's own
+                    // production figures carry the first.
+                    allowed = allowed && d.RareMaterialQueuedThisTurn == 0 && SlotPolicy.RareMaterialBalanced(d.EnergyIncome, d.MaterialIncome, FloatValue(p.turn_yield_energy_multiplier_global, 1f),
                         FloatValue(p.turn_yield_material_multiplier_global, 1f), Plugin.RareMaterialMinEnergyPerMaterial.Value);
                     return SlotPolicy.RareMaterialTakesSlot(allowed, d.MaterialBound, leavesJamming); // v0.24
                 }
@@ -2119,7 +2135,7 @@ namespace InterplanetaryAI
             if (IsPermanent(project.Project)) d.PermanentProjects++;
             if (project.Project.id.Value == JammingProject) { d.JammingActive++; d.JammingEligibleCities = Math.Max(0, d.JammingEligibleCities - 1); }
             if (project.Project.id.Value == SstarProject) d.SstarActive++;
-            if (project.Project.id.Value == RareMaterialProject) d.RareMaterialActive++;
+            if (project.Project.id.Value == RareMaterialProject) { d.RareMaterialActive++; d.RareMaterialQueuedThisTurn++; }
             d.ProjectSlotsFree = Math.Max(0, d.ProjectSlotsFree - 1); // v0.16.1: the Jamming reservation reads this
             Plugin.WriteDecision(new Json().Str("e", "project").Int("t", d.Turn).Str("ai", core.PlayerData.UserNickName)
                 .Str("project", project.Project.id.Value).Str("city", city.ObjectId.ToString()).Bool("permanent", IsPermanent(project.Project))
@@ -3343,7 +3359,17 @@ namespace InterplanetaryAI
             if (!(data.distribute_power.IsValueSet && data.distribute_power.Value)) d.SlotsLeft++;
             else
             {
-                d.PowerEnergySpent = Math.Max(0, d.PowerEnergySpent - energy); // a refunded plant was not spent on energy
+                int powerFirstQueued;
+                if (d.PowerFirstQueued.TryGetValue(id, out powerFirstQueued) && powerFirstQueued > 0)
+                {
+                    // v0.25 (Terra v0.25 #2): a refunded step-3e plant gives its share of the power-first allowance back; it
+                    // was never counted in PowerEnergySpent. Another plant type may still place (this one is in FailedThisTurn).
+                    d.PowerFirstQueued[id] = powerFirstQueued - 1;
+                    d.PowerFirstEnergy = Math.Max(0, d.PowerFirstEnergy - energy);
+                    d.PowerFirstBought = Math.Max(0, d.PowerFirstBought - 1);
+                    d.FailedThisTurn.Remove("power-first");
+                }
+                else d.PowerEnergySpent = Math.Max(0, d.PowerEnergySpent - energy); // a refunded plant was not spent on energy
                 d.PlantsQueued = Math.Max(0, d.PlantsQueued - 1);
             }
             d.Refunds++;
