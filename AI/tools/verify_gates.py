@@ -20,6 +20,9 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
 LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
 WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
 LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
+GLUT_MIN = 5000     # v0.25 I11: smallest bank that counts
+GLUT_RATIO = 2.0    # v0.25 I11: bank against the turn's energy
+GLUT_LIMIT = 4      # v0.25 I11: most such AI-turns through T26 in a match
 IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
 IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
 EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
@@ -196,6 +199,21 @@ def evaluate(rows, human="jogi", only=None):
         gate(res, "I10 idle energy while material-bound", "UNTESTED", "before v0.24 (this log: %s)" % idle_detail)
     else:
         gate(res, "I10 idle energy while material-bound", "PASS" if len(idle) <= IDLE_BOUND_LIMIT else "FAIL", idle_detail)
+    # v0.25 (I11): material banked while energy is short. An economy record counts through T26 when the bank holds at least
+    # GLUT_MIN material and GLUT_RATIO x the turn's energy. Baselines: match 31 had 13, match 32 had 7, match 33 had 9.
+    # Predeclared 2026-11-14 before the first v0.25 match.
+    v25 = [r for r in inits if build_version(r.get("build")) >= (0, 25)]
+    deep = [r for r in rows if r.get("e") == "economy" and r.get("ai") in ais and r.get("t", 99) <= 26
+            and r.get("material", 0) >= GLUT_MIN and r.get("material", 0) >= GLUT_RATIO * max(1, r.get("energy", 0))]
+    deep_detail = "%d AI-turns (limit %d; matches 31-33 had 13, 7, 9) %s" % (len(deep), GLUT_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in deep][:10])
+    if not v25:
+        gate(res, "I11 material banked while energy is short", "UNTESTED", "before v0.25 (this log: %s)" % deep_detail)
+    else:
+        gate(res, "I11 material banked while energy is short", "PASS" if len(deep) <= GLUT_LIMIT else "FAIL", deep_detail)
+    pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
+    if pf:
+        gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
+            len(pf), sum(r.get("powerFirstBought", 0) for r in pf), sum(r.get("powerFirstEnergy", 0) for r in pf)))
     peak = {}
     for r in rows:
         if r.get("e") == "director" and r.get("ai") in ais:
@@ -444,6 +462,15 @@ def selftest():
     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
+    i11 = "I11 material banked while energy is short"
+    v25init = dict(base[0], build="0.25.0+abc")
+    eco = lambda t, m, e: {"e": "economy", "ai": "X", "t": t, "material": m, "energy": e}
+    five = [eco(16, 15000, 3400), eco(17, 20000, 3300), eco(18, 26000, 3600), eco(19, 31000, 3600), eco(20, 37000, 3600)]
+    checks.append(("5 deep-glut turns FAIL I11", status([v25init, base[1]] + five + [base[2], base[3]], i11) == "FAIL"))
+    checks.append(("4 deep-glut turns PASS I11", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "PASS"))
+    checks.append(("a bank under twice the energy does not count for I11", status([v25init, base[1]] + five[:4] + [eco(20, 7000, 3600), base[2], base[3]], i11) == "PASS"))
+    checks.append(("glut after T26 does not count for I11", status([v25init, base[1]] + five[:4] + [eco(27, 37000, 3600), base[2], base[3]], i11) == "PASS"))
+    checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + [base[2], base[3]], i11) == "UNTESTED"))
     i10 = "I10 idle energy while material-bound"
     v24init = dict(base[0], build="0.24.0+abc")
     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

@@ -1662,6 +1662,12 @@ namespace InterplanetaryAI.Tests
             Check(SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 0f), "guard off: allowed");
             Check(SlotPolicy.SstarAllowed(30000f, 0f, 1.3f, 0.9f, 2.5f), "planet dry, no material income: nothing to lose");
             Check(!SlotPolicy.SstarAllowed(29401f, 3910f, 1.3f, 0.9f, 2.5f), "Corona at T24: no more");
+            // v0.25: Rare Material balance guard (match 33 Core T14: 4,050 energy, 4,014 material; minimum 0.6).
+            Check(SlotPolicy.RareMaterialBalanced(4050f, 4014f, 0.95f, 1.3f, 0.6f), "Rare Material first copy: 3848 energy against 5218 material, 0.74");
+            Check(!SlotPolicy.RareMaterialBalanced(3848f, 5218f, 0.95f, 1.3f, 0.6f), "Rare Material second copy: 3655 against 6783, 0.54: no");
+            Check(SlotPolicy.RareMaterialBalanced(7499f, 6870f, 0.95f, 1.3f, 0.6f), "m32 Junker second copy: 7124 against 8931, 0.80: kept");
+            Check(SlotPolicy.RareMaterialBalanced(3848f, 5218f, 0.95f, 1.3f, 0f), "Rare Material balance guard off: allowed");
+            Check(SlotPolicy.RareMaterialBalanced(100f, 0f, 0.95f, 1.3f, 0.6f), "Rare Material with no material income: nothing to unbalance");
             // v0.24: Rare Material takes the Jamming room only when material-bound.
             Check(SlotPolicy.RareMaterialTakesSlot(true, true, false), "material-bound: takes the reserved slot (m32 Corona T26)");
             Check(!SlotPolicy.RareMaterialTakesSlot(true, false, false), "not material-bound: the Jamming room stays");
@@ -1871,6 +1877,17 @@ namespace InterplanetaryAI.Tests
             Check(!EconomyDirector.IsMaterialBound(1661, 0, 121, 8896, 0.2f, 0.1f, 600), "no budget recorded last turn: not bound");
 
             // Extraction first: up to the share, only below the sustainable material income.
+            // v0.25: energy binds (match 33 Core: 25 of 2,175 energy left at T16 with 20k material banked at T17).
+            Check(EconomyDirector.IsEnergyBound(25, 2175, true, 0.1f), "1% of energy left in material glut: energy binds");
+            Check(EconomyDirector.IsEnergyBound(217, 2175, true, 0.1f) && !EconomyDirector.IsEnergyBound(218, 2175, true, 0.1f), "the 10% line: 217 binds, 218 does not");
+            Check(!EconomyDirector.IsEnergyBound(1955, 3655, true, 0.1f), "m33 Core T15, 53% unspent: energy does not bind");
+            Check(!EconomyDirector.IsEnergyBound(25, 2175, false, 0.1f), "energy spent with no material glut: not energy-bound");
+            Check(!EconomyDirector.IsEnergyBound(25, 0, true, 0.1f), "no energy budget recorded last turn: not energy-bound");
+            Check(!EconomyDirector.IsEnergyBound(25, 2175, true, 0f), "energy-bound share 0 = off");
+            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 0) == 852, "power first: 40% of 2,130 energy");
+            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 800) == 52, "power first: 800 of it spent, 52 left");
+            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 900) == 0, "power first: room used up");
+            Check(EconomyDirector.PowerFirstRoom(0f, 2130, 0) == 0 && EconomyDirector.PowerFirstRoom(0.4f, 0, 0) == 0, "power first: share 0 or no energy = none");
             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 0, 6400f, 11700f) == 3113, "35% of 8,896 while income 6.4k < sustainable 11.7k");
             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 3000, 6400f, 11700f) == 113, "3,000 of it spent: 113 left");
             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 0, 12000f, 11700f) == 0, "income at the sustainable rate: no extraction first");

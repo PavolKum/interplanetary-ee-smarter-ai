@@ -28,3 +28,7 @@ sstar-guard-off	Brain/Tempo.cs	return energyIncome * energyFactor <= maxEnergyPe
 sstar-dry-blocks	Brain/Tempo.cs	if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;	if (maxEnergyPerMaterial <= 0f) return true;	planet dry
 rare-slot-ignores-bound	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return allowed && leavesJammingRoom;	takes the reserved slot
 rare-slot-ignores-allowed	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return materialBound || leavesJammingRoom;	not allowed (cap or timing)
+energy-bound-ignores-glut	Brain/Director.cs	if (maxLeftShare <= 0f || lastEnergyBudget <= 0 || !materialGlut) return false;	if (maxLeftShare <= 0f || lastEnergyBudget <= 0) return false;	no material glut
+energy-bound-always	Brain/Director.cs	return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;	return true;	53% unspent
+power-first-room-ignores-spent	Brain/Director.cs	return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));	return Math.Max(0, (int)(share * turnStartEnergy));	800 of it spent
+rare-balance-off	Brain/Tempo.cs	return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;	return true;	second copy

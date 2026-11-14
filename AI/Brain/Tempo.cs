@@ -32,6 +32,17 @@ namespace InterplanetaryAI.Brain
             return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;
         }
 
+        // v0.25 (match 33: Core queued two Rare Material copies at T14 on 4,050 energy and 4,014 material; material income went
+        // to 9,014, energy fell to 3,475, and the bank grew to 40k unused material by T21). One more copy (energy x energyFactor,
+        // material x materialFactor) is allowed only while the projected energy income stays at or above minEnergyPerMaterial x
+        // the projected material income. Match 32 Junker's two copies at T23 (7,894 energy, 5,285 material) both pass.
+        // minEnergyPerMaterial <= 0 = off.
+        public static bool RareMaterialBalanced(float energyIncome, float materialIncome, float energyFactor, float materialFactor, float minEnergyPerMaterial)
+        {
+            if (minEnergyPerMaterial <= 0f) return true;
+            return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;
+        }
+
         // v0.24 (match 32: Corona, material-bound, left a free slot empty at T26-T28 because it was reserved for Jamming):
         // an allowed Rare Material project takes the Jamming room while the AI is material-bound.
         public static bool RareMaterialTakesSlot(bool allowed, bool materialBound, bool leavesJammingRoom)

@@ -206,6 +206,23 @@ namespace InterplanetaryAI.Brain
             return Math.Max(0, (int)(share * turnStartMaterial) - Math.Max(0, spentThisTurn));
         }
 
+        // v0.25 (matches 31-33): energy, not material, binds. Material is banked in glut while last turn's energy was spent down
+        // to at most maxLeftShare of its budget. Match 33 Core T16-T23: 24-109 energy left of 2.1-3.6k a turn while the bank grew
+        // from 15k to 40k material, 24 Floating Plants unchanged for eight turns, weapons built that it could not pay to fire.
+        // Matches 31, 32 and 33 had 20, 12 and 18 such AI-turns. maxLeftShare <= 0 = off.
+        public static bool IsEnergyBound(int lastEnergyLeft, int lastEnergyBudget, bool materialGlut, float maxLeftShare)
+        {
+            if (maxLeftShare <= 0f || lastEnergyBudget <= 0 || !materialGlut) return false;
+            return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;
+        }
+
+        // v0.25: energy the power-first step may still spend this turn: up to share x the turn's energy.
+        public static int PowerFirstRoom(float share, int turnStartEnergy, int spentThisTurn)
+        {
+            if (share <= 0f || turnStartEnergy <= 0) return 0;
+            return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));
+        }
+
         // v0.16.2: the energy-glut weights (energy gains worth nothing) apply in energy glut and while material binds, unless
         // power slots run short: then plants stay buyable for their slots (a mine needs one). Terra v0.16.2 #2: the slot
         // exception covers the energy glut as well (v0.16.1 scored plants 0 in glut whatever the slots).

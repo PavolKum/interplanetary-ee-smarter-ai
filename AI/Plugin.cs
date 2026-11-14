@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.24.0";
+        public const string VERSION = "0.25.0";
 
         internal static ManualLogSource Log;
 
@@ -350,6 +350,9 @@ namespace InterplanetaryAI
         internal static ConfigEntry<int> MaterialBoundFromTurn;      // v0.16.2
         internal static ConfigEntry<int> MaterialBoundMinSlots;      // v0.16.2
         internal static ConfigEntry<float> ExtractionFirstShare;     // v0.16.2
+        internal static ConfigEntry<float> PowerFirstShare;          // v0.25
+        internal static ConfigEntry<float> EnergyBoundLeftShare;     // v0.25
+        internal static ConfigEntry<float> RareMaterialMinEnergyPerMaterial; // v0.25
         internal static ConfigEntry<float> AntiNukeCityValue;
         internal static ConfigEntry<int> NukeMemoryTurns;
         internal static ConfigEntry<float> CoverageCityValue;
@@ -794,6 +797,12 @@ namespace InterplanetaryAI
             MaterialBoundFromTurn = Config.Bind("Director", "MaterialBoundFromTurn", 6, "v0.16.2: first turn the material-binds rule applies (the opening has its own plant/slot rules).");
             MaterialBoundMinSlots = Config.Bind("Director", "MaterialBoundMinSlots", 4,
                 "v0.16.2: with fewer free power slots than this, plants stay buyable while material binds or energy is in glut (a mine needs a slot), and a mine bought by the extraction-first step leaves this many slots for the defenses.");
+            PowerFirstShare = Config.Bind("Director", "PowerFirstShare", 0.4f,
+                "v0.25: while energy binds (material banked in glut, last turn's energy spent), up to this share of the turn's energy goes to plants and energy yield upgrades before defenses and weapons. Match 33: Core kept 24 Floating Plants for eight turns on 3.3-4.0k energy while it banked 40k material. 0 = off.");
+            EnergyBoundLeftShare = Config.Bind("Director", "EnergyBoundLeftShare", 0.1f,
+                "v0.25: energy binds when last turn ended with at most this share of its energy unspent while material is in glut (MaterialGlutRatio, MaterialGlutMin).");
+            RareMaterialMinEnergyPerMaterial = Config.Bind("Director", "RareMaterialMinEnergyPerMaterial", 0.6f,
+                "v0.25: another Rare Material copy (material x1.3, energy x0.95) is queued only while the projected energy income stays at or above this many times the projected material income. Match 33: two copies at T14 took material income from 4.0k to 9.0k on 3.5k energy. 0 = off.");
             ExtractionFirstShare = Config.Bind("Director", "ExtractionFirstShare", 0.35f,
                 "v0.16.2: while material binds, up to this share of the turn's material goes to extraction (mines, mine yield upgrades, material projects) before intel, defenses and weapons, while material income is below what the planet sustains to MaterialHorizonTurn. The planet drain guard still applies. 0 = off.");
             if (migrated.Value == "0.14")
@@ -826,6 +835,7 @@ namespace InterplanetaryAI
                 if (MaxWeapons.Value == 30) { MaxWeapons.Value = 45; Log.LogInfo("MaxWeapons: 30 -> 45 (once)."); }
                 migrated.Value = "0.24";
             }
+            if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
