@@ -400,7 +400,7 @@ namespace InterplanetaryAI
             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.City)) if (IsVisibleIntact(me, b)) n++;
             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.Weapon)) if (IsVisibleIntact(me, b)) n++;
             if (Plugin.PowerBuildingShare.Value > 0f) // v0.23 (Gemini v0.23 #1): power plants are strike candidates too
-                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (!b.IsCity && IsVisibleIntact(me, b)) n++;
+                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (IsVisibleIntact(me, b) && !b.IsCity) n++; // null-safe order (Gemini v0.24 #1)
             return n;
         }
 
