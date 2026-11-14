@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.23.1";
+        public const string VERSION = "0.24.0";
 
         internal static ManualLogSource Log;
 
@@ -325,6 +325,7 @@ namespace InterplanetaryAI
         internal static ConfigEntry<string> DefenseUpgradeIds;
         internal static ConfigEntry<int> DefenseUpgradesPerTurn;
         internal static ConfigEntry<float> ForwardDefenseMargin;
+        internal static ConfigEntry<float> SstarMaxEnergyPerMaterial; // v0.24
         internal static ConfigEntry<int> RareMaterialMax;            // v0.16.1; v0.17 key RareMaterialBuildUpMax
         internal static ConfigEntry<int> RareMaterialEndLead;        // v0.17
         internal static ConfigEntry<bool> ShelterPlacement;          // v0.17
@@ -538,8 +539,8 @@ namespace InterplanetaryAI
             EnergyGlutShare = Config.Bind("Director", "EnergyGlutShare", 0.3f,
                 "v0.11: energy counts as in glut when last turn ended with at least this share of its energy budget unspent; material gains then count fully, energy gains not at all (v0.12), energy cost at 0.25, and weapon upgrades are ranked by damage per building. 0 = off.");
             EnergyGlutMin = Config.Bind("Director", "EnergyGlutMin", 5000, "Smallest unspent energy that counts as glut.");
-            MaxWeapons = Config.Bind("Director", "MaxWeapons", 30,
-                "v0.12: most aimed weapons (all but lasers and superweapons) per AI. The game's trajectory search is time-bound: v0.11.1 aimed 2-15 of ~50 at the human. Surplus goes to weapon upgrades. 0 = no cap.");
+            MaxWeapons = Config.Bind("Director", "MaxWeapons", 45,
+                "v0.24: 45 (was 30). Matches 31-32: three AIs sat at exactly 30 aimed weapons with energy and material unspent while the human held 25-30 defenses. v0.12: most aimed weapons (all but lasers and superweapons) per AI. The game's trajectory search is time-bound: v0.11.1 aimed 2-15 of ~50 at the human. Surplus goes to weapon upgrades. 0 = no cap.");
             MaterialHorizonTurn = Config.Bind("Director", "MaterialHorizonTurn", 45,
                 "v0.12: the planet's remaining material is budgeted to last until this turn. Energy income above EnergySaturation x what that material can use is not built. v0.11.1 AIs ran their planets dry at T26-27, the human at T38.");
             EnergySaturation = Config.Bind("Director", "EnergySaturation", 0f,
@@ -747,6 +748,8 @@ namespace InterplanetaryAI
                 "v0.16 item 6: once enemy fire has landed, the defense reserve asks for the largest volley seen so far x the share of impacts a defense could meet x the live roll cost x this margin (bounded by DefenseHardCapShare). The T26 estimator asked 1,250 E one phase before an 83-impact volley. 0 = off.");
             // ---- v0.16.1 (match 17, docs/playtests/2026-11-01-v0.16.md) ----
             // v0.17: new key (the old RareMaterialMax = 1 in existing config files would otherwise keep the v0.16.1 cap).
+            SstarMaxEnergyPerMaterial = Config.Bind("Director", "SstarMaxEnergyPerMaterial", 2.5f,
+                "v0.24: another SSTAR (energy x1.3, material x0.9) is queued only while the projected energy income stays within this many times the projected material income. Match 32: four at once left 29k energy against 3.9k material and 18-19k energy unspent for five turns. 0 = off.");
             RareMaterialMax = Config.Bind("Director", "RareMaterialBuildUpMax", 2,
                 "v0.17: most simultaneous Rare Material Synthesis projects (material x1.3, energy x0.95, planet cost x1.3 each, 6 turns) during the build-up; none may start that would run past the war turn minus RareMaterialEndLead, and none once the war has started (then SSTAR). Pavol stacked two T16-T21 in match 20 (x1.69 material). Match 17 bought 5 at T13 (took the Jamming slots; the Jamming room rule still applies).");
             RareMaterialEndLead = Config.Bind("Director", "RareMaterialEndLead", 0,
@@ -816,6 +819,12 @@ namespace InterplanetaryAI
                 // v0.23 (council I8): the unchanged default moves once.
                 if (WarFallbackTurn.Value == 20) { WarFallbackTurn.Value = 17; Log.LogInfo("WarFallbackTurn: 20 -> 17 (once)."); }
                 migrated.Value = "0.23";
+            }
+            if (migrated.Value == "0.23")
+            {
+                // v0.24: the unchanged default moves once.
+                if (MaxWeapons.Value == 30) { MaxWeapons.Value = 45; Log.LogInfo("MaxWeapons: 30 -> 45 (once)."); }
+                migrated.Value = "0.24";
             }
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,

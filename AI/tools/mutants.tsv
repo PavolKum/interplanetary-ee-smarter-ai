@@ -24,3 +24,7 @@ power-draw-off	Brain/Memory.cs	if (preferPower && power >= 0) return power;	;	th
 power-as-weapon	Brain/Memory.cs	return c.IsCity ? 0 : c.IsPower ? 2 : 1;	return c.IsCity ? 0 : 1;	the weapon draw still picks the weapon
 kind-draw-order	Brain/Memory.cs	if (draw < powerShare) return 2;	if (draw < powerShare) return 1;	share draw
 rare-bound-off	Brain/Tempo.cs	if (materialBound) return true;	;	material-bound at T23 in war
+sstar-guard-off	Brain/Tempo.cs	return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;	return true;	fourth SSTAR
+sstar-dry-blocks	Brain/Tempo.cs	if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;	if (maxEnergyPerMaterial <= 0f) return true;	planet dry
+rare-slot-ignores-bound	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return allowed && leavesJammingRoom;	takes the reserved slot
+rare-slot-ignores-allowed	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return materialBound || leavesJammingRoom;	not allowed (cap or timing)

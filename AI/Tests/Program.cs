@@ -1655,6 +1655,18 @@ namespace InterplanetaryAI.Tests
             Check(!SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 20, 3, false), "endLead 3: T12 + 6 = T18 > T17");
             Check(SlotPolicy.RareMaterialAllowed(0, 2, 11, 6, 20, 3, false), "endLead 3: T11 + 6 = T17 is fine");
             Check(!SlotPolicy.RareMaterialAllowed(0, 0, 5, 6, 20, 0, false), "max 0: off");
+            // v0.24: SSTAR balance guard (match 32, Corona at T21: 4890 energy, 5960 material; ratio 2.5).
+            Check(SlotPolicy.SstarAllowed(4890f, 5960f, 1.3f, 0.9f, 2.5f), "first SSTAR: 6357 against 5364 material");
+            Check(SlotPolicy.SstarAllowed(8264f, 4828f, 1.3f, 0.9f, 2.5f), "third SSTAR: 10743 against 4345, ratio 2.47");
+            Check(!SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 2.5f), "fourth SSTAR: 13966 against 3910, ratio 3.57: no");
+            Check(SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 0f), "guard off: allowed");
+            Check(SlotPolicy.SstarAllowed(30000f, 0f, 1.3f, 0.9f, 2.5f), "planet dry, no material income: nothing to lose");
+            Check(!SlotPolicy.SstarAllowed(29401f, 3910f, 1.3f, 0.9f, 2.5f), "Corona at T24: no more");
+            // v0.24: Rare Material takes the Jamming room only when material-bound.
+            Check(SlotPolicy.RareMaterialTakesSlot(true, true, false), "material-bound: takes the reserved slot (m32 Corona T26)");
+            Check(!SlotPolicy.RareMaterialTakesSlot(true, false, false), "not material-bound: the Jamming room stays");
+            Check(SlotPolicy.RareMaterialTakesSlot(true, false, true), "room left for Jamming: fine");
+            Check(!SlotPolicy.RareMaterialTakesSlot(false, true, true), "not allowed (cap or timing): never");
             // v0.23: material-bound overrides the timing rule and the war cutoff, never the cap.
             Check(SlotPolicy.RareMaterialAllowed(0, 2, 23, 6, 17, 0, true, true), "material-bound at T23 in war: allowed (m30 Pris)");
             Check(SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 17, 0, false, true), "material-bound at T12 with war at T17: allowed");

@@ -20,6 +20,8 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
 LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
 WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
 LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
+IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
+IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
 EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
 EARLY_WAR_TARGET = 110.0   # predeclared 2026-11-11: +25% on the baseline
 STRANDED_LIMIT = 1  # v0.22 I9b (Gemini v0.22 #5): land plants given up with only water anchors, per match (m29: 7)
@@ -183,6 +185,23 @@ def evaluate(rows, human="jogi", only=None):
     else:
         gate(res, "I8 weapons aimed at the human by T26", "PASS" if aimed >= EARLY_WAR_TARGET else "FAIL",
              "%.0f per AI (target %.0f, baseline %.0f); first volley at the human T%d" % (aimed, EARLY_WAR_TARGET, EARLY_WAR_BASELINE, first))
+    # v0.24 (I10): energy left idle while material-bound. A director record counts when it is material-bound and ends the
+    # turn with IDLE_BOUND_ENERGY or more unspent. Baseline: match 32 had 5 (Corona T24-T28), match 31 had 0.
+    # Predeclared 2026-11-14 before the first v0.24 match.
+    v24 = [r for r in inits if build_version(r.get("build")) >= (0, 24)]
+    idle = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("materialBound")
+            and r.get("energyLeft", 0) >= IDLE_BOUND_ENERGY]
+    idle_detail = "%d AI-turns (limit %d; match 32 had 5) %s" % (len(idle), IDLE_BOUND_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:8])
+    if not v24:
+        gate(res, "I10 idle energy while material-bound", "UNTESTED", "before v0.24 (this log: %s)" % idle_detail)
+    else:
+        gate(res, "I10 idle energy while material-bound", "PASS" if len(idle) <= IDLE_BOUND_LIMIT else "FAIL", idle_detail)
+    peak = {}
+    for r in rows:
+        if r.get("e") == "director" and r.get("ai") in ais:
+            peak[r["ai"]] = max(peak.get(r["ai"], 0), r.get("aimedWeapons", 0))
+    if peak:
+        gate(res, "INFO peak aimed weapons per AI", "INFO", "%s (cap 30 to v0.23, 45 from v0.24)" % dict(sorted(peak.items())))
     strikes = [r for r in rows if r.get("e") == "strike" and r.get("ai") in ais]
     if strikes:
         kinds = defaultdict(int)
@@ -425,6 +444,13 @@ def selftest():
     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
+    i10 = "I10 idle energy while material-bound"
+    v24init = dict(base[0], build="0.24.0+abc")
+    bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)
+    checks.append(("3 idle material-bound turns FAIL I10", status([v24init, bound(12, 18000), bound(13, 19000), bound(14, 12000), base[2], base[3]], i10) == "FAIL"))
+    checks.append(("2 idle material-bound turns PASS I10", status([v24init, bound(12, 18000), bound(13, 19000), bound(14, 9000), base[2], base[3]], i10) == "PASS"))
+    checks.append(("idle energy when not material-bound does not count", status([v24init, dict(bound(12, 18000), materialBound=False), dict(bound(13, 18000), materialBound=False), dict(bound(14, 18000), materialBound=False), base[2], base[3]], i10) == "PASS"))
+    checks.append(("I10 is UNTESTED before v0.24", status([base[0], bound(12, 18000), bound(13, 19000), bound(14, 12000), base[2], base[3]], i10) == "UNTESTED"))
     i9b = "I9b land plants stranded at sea"
     strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}
     wet = dict(base[1], placeSearchesStarted=1, unpoweredWater=3, unpoweredLand=0)

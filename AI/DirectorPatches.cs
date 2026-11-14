@@ -1888,13 +1888,16 @@ namespace InterplanetaryAI
             bool leavesJammingAlways = SlotPolicy.LeavesRoom(researchLeft, jammingNeeded, d.ProjectSlotsFree);
             if (!IsPermanent(p))
             {
-                if (p.id.Value == SstarProject) return true; // SSTAR shares the priority (Jamming into SSTAR)
+                if (p.id.Value == SstarProject) // SSTAR shares the priority (Jamming into SSTAR)
+                    return SlotPolicy.SstarAllowed(d.EnergyIncome, d.MaterialIncome, FloatValue(p.turn_yield_energy_multiplier_global, 1f),
+                        FloatValue(p.turn_yield_material_multiplier_global, 1f), Plugin.SstarMaxEnergyPerMaterial.Value); // v0.24
                 if (p.id.Value == RareMaterialProject)
                 {
                     // v0.17: build-up only, ending by the war (Pavol's timing), then SSTAR; still leaves the Jamming room.
                     int duration = p.duration != null && p.duration.IsValueSet ? p.duration.Value : 6;
-                    if (!SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
-                        Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound)) return false;
+                    bool allowed = SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
+                        Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound);
+                    return SlotPolicy.RareMaterialTakesSlot(allowed, d.MaterialBound, leavesJamming); // v0.24
                 }
                 return leavesJamming;
             }

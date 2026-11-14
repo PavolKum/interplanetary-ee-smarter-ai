@@ -22,6 +22,23 @@ namespace InterplanetaryAI.Brain
 
         // v0.16.1 (match 17: five Rare Material copies took every free slot at T13, no Jamming until T16, science half the
         // human's): a temporary project other than Jamming / SSTAR must leave room for the Jamming copies still wanted.
+        // v0.24 (match 32: Corona stacked four SSTARs at T22, energy 4.9k -> 29k, material 6.0k -> 3.9k, then ended five
+        // turns with 18-19k energy unspent and bought no weapons). One more SSTAR (energy x energyFactor, material x
+        // materialFactor) is allowed only while the projected energy income stays within maxEnergyPerMaterial x the projected
+        // material income. No material income (planet dry): nothing to lose. maxEnergyPerMaterial <= 0 = off.
+        public static bool SstarAllowed(float energyIncome, float materialIncome, float energyFactor, float materialFactor, float maxEnergyPerMaterial)
+        {
+            if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;
+            return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;
+        }
+
+        // v0.24 (match 32: Corona, material-bound, left a free slot empty at T26-T28 because it was reserved for Jamming):
+        // an allowed Rare Material project takes the Jamming room while the AI is material-bound.
+        public static bool RareMaterialTakesSlot(bool allowed, bool materialBound, bool leavesJammingRoom)
+        {
+            return allowed && (materialBound || leavesJammingRoom);
+        }
+
         public static bool TemporaryAllowed(bool jammingWanted, int jammingActive, int jammingMax, int totalFreeSlots)
         {
             return LeavesRoom(jammingWanted, Math.Max(0, jammingMax - jammingActive), totalFreeSlots);
