@@ -221,19 +221,39 @@ def evaluate(rows, human="jogi", only=None):
     spend = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("t", 99) <= 26
              and r.get("materialStart", 0) >= GLUT_MIN and r.get("materialStart", 0) >= GLUT_RATIO * max(1, r.get("energyStart", 0))]
     gate(res, "INFO deep glut on the director's own budget", "INFO", "%d AI-turns through T26 (after the reserve and repairs)" % len(spend))
-    # v0.26 (I12): blind at war with aimed weapons, no intel queued that turn, intel budget under half used. Match 34
+    # v0.26 (I12): blind at war with aimed weapons, no intel bought that turn, intel budget under half used. Match 34
     # (v0.25.0) had 6 such AI-turns of 10 blind war turns (match 33: 9 of 18); 21.8k energy went into volleys at no target.
-    wb = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and r.get("blind") and r.get("aimedWeapons", 0) > 0]
-    idle = [r for r in wb if not any(k.startswith("intel:") or "IntelYield" in k for k in (r.get("queued") or {}))
-            and r.get("intelSpent", 0) < INTEL_STOP_MIN_USE * INTEL_BUDGET_SHARE * r.get("intelCredited", 0)]
+    # Terra v0.27 #7: the start-of-turn warBlind flag when logged; the budget settings from the init record; an abandoned
+    # array is no purchase (#8); no blind war turn or a record without the fields = UNTESTED.
+    cfg = {}
+    for r in inits:
+        if isinstance(r.get("config"), dict):
+            cfg.update(r["config"])
+    share = float(cfg.get("Director.IntelBudgetShare", INTEL_BUDGET_SHARE))
+    min_use = float(cfg.get("Director.IntelStopMinBudgetUse", INTEL_STOP_MIN_USE))
+
+    def war_blind(r):
+        if "warBlind" in r:
+            return bool(r["warBlind"])
+        return bool(r.get("war") and r.get("blind") and r.get("aimedWeapons", 0) > 0)
+
+    def intel_bought(r):
+        q = r.get("queued") or {}
+        arrays = sum(v for k, v in q.items() if k.startswith("intel:")) - sum(v for k, v in q.items() if k.startswith("abandoned:") and "Telescope" in k)
+        return arrays > 0 or any("IntelYield" in k for k in q)
+
+    wb = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and war_blind(r)]
+    incomplete = [r for r in wb if any(k not in r for k in ("queued", "intelSpent", "intelCredited"))]
+    idle = [r for r in wb if r not in incomplete and not intel_bought(r) and r["intelSpent"] < min_use * share * r["intelCredited"]]
     idle_detail = "%d of %d blind war AI-turns (limit %d; matches 33-34 had 9 of 18, 6 of 10) %s" % (
         len(idle), len(wb), BLIND_IDLE_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:10])
-    wars = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and "intelCredited" in r]
     i12 = "I12 blind at war and no intel bought"
     if not [r for r in inits if build_version(r.get("build")) >= (0, 26)]:
         gate(res, i12, "UNTESTED", "before v0.26 (this log: %s)" % idle_detail)
-    elif not wars:
-        gate(res, i12, "UNTESTED", "no war director record with the intel budget fields")
+    elif not wb:
+        gate(res, i12, "UNTESTED", "no blind war AI-turn in this match")
+    elif incomplete:
+        gate(res, i12, "UNTESTED", "%d blind war records lack queued / intelSpent / intelCredited" % len(incomplete))
     else:
         gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
     lf = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
@@ -517,7 +537,14 @@ def selftest():
     checks.append(("a sighted war turn does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), blind=False)] + tail, i12) == "PASS"))
     checks.append(("a blind turn with no aimed weapon does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), aimedWeapons=0)] + tail, i12) == "PASS"))
     checks.append(("I12 is UNTESTED before v0.26", status([v25init] + three + tail, i12) == "UNTESTED"))
-    checks.append(("I12 is UNTESTED without the intel budget fields", status([v26init, base[1]] + tail, i12) == "UNTESTED"))
+    checks.append(("I12 is UNTESTED with no blind war turn", status([v26init, base[1]] + tail, i12) == "UNTESTED"))
+    nofield = {k: v for k, v in wbt(24, {}, 1000).items() if k != "intelSpent"}
+    checks.append(("I12 is UNTESTED when a blind war record lacks a field", status([v26init, nofield] + tail, i12) == "UNTESTED"))
+    checks.append(("an abandoned array is no purchase for I12", status([v26init] + three[:2] + [wbt(28, {"intel:bui_TelescopeArray": 1, "abandoned:bui_TelescopeArray": 1}, 1000)] + tail, i12) == "FAIL"))
+    checks.append(("the logged warBlind flag decides I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), warBlind=False)] + tail, i12) == "PASS"))
+    checks.append(("a start-of-turn warBlind counts although aimedWeapons reads 0", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), warBlind=True, aimedWeapons=0)] + tail, i12) == "FAIL"))
+    bigshare = dict(v26init, config={"Director.IntelBudgetShare": "0.5"})
+    checks.append(("I12 uses the budget share from the init record", status([bigshare] + three[:2] + [wbt(28, {}, 5000)] + tail, i12) == "FAIL"))
     i10 = "I10 idle energy while material-bound"
     v24init = dict(base[0], build="0.24.0+abc")
     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

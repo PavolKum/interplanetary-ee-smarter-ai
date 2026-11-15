@@ -46,3 +46,6 @@ laser-only-without-patches	Brain/Tempo.cs	return !(lasersActive && lasersOnly);	
 laser-fires-in-peace	Brain/Tempo.cs	return !hasDecision || war;	return true;	not in peace
 laser-research-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&& fromTurn >= 0;	waits for its turn
 laser-research-duplicate	Brain/Tempo.cs	if (!front || tech != laserTech) result.Add(tech);	result.Add(tech);	to the front, once
+intel-refund-keeps-batch	Brain/Tempo.cs	if (s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;		leaves the batch and the spend
+intel-refund-any-turn	Brain/Tempo.cs	if (s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;	if (s.BatchBought > 0) s.BatchBought--;	on a later turn
+intel-refund-keeps-spend	Brain/Tempo.cs	s.SpentEnergy = Math.Max(0f, s.SpentEnergy - Math.Max(0f, energy));		leaves the batch and the spend

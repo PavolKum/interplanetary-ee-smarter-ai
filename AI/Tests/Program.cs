@@ -1594,6 +1594,18 @@ namespace InterplanetaryAI.Tests
             IntelBidState w5 = new IntelBidState { CreditedEnergy = 200000f };
             IntelBudget.Record(w5, 25, 1600f, 0, 1, 3);
             Check(w5.BatchCandidatesBefore == 3, "a batch records the candidates it started with");
+            IntelBidState rf = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(rf, 25, 200f, 0, 1, 0);
+            IntelBudget.Record(rf, 25, 200f, 0, 1, 0);
+            IntelBudget.Refund(rf, 25, 200f);
+            Check(rf.SpentEnergy == 200f && rf.BatchBought == 1, "a refunded array leaves the batch and the spend");
+            IntelBudget.Refund(rf, 25, 200f);
+            IntelBudget.Evaluate(rf, 26, 0, 1, 1, 2, 0.1f, 0.5f, 0, true);
+            Check(rf.FailedBatches == 0 && rf.SpentEnergy == 0f, "a batch refunded to nothing gets no verdict");
+            IntelBidState rf2 = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(rf2, 25, 200f, 0, 1, 0);
+            IntelBudget.Refund(rf2, 26, 200f);
+            Check(rf2.BatchBought == 1, "a refund on a later turn leaves the earlier batch's count");
             // v0.27: lasers.
             Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, false) && !LaserPolicy.WeaponTypeAllowed("type_Laser", false, false), "a laser only while the laser patches are installed");
             Check(!LaserPolicy.WeaponTypeAllowed("type_EMPLaser", false, true) && !LaserPolicy.WeaponTypeAllowed("type_SolarLaser", false, false), "EMP and solar lasers are lasers too");

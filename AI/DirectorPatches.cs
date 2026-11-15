@@ -3421,7 +3421,12 @@ namespace InterplanetaryAI
                     else economyState.DefensesQueued[id] = queued - 1;
                 }
             }
-            if (Value(data.turn_yield_intel) > 0) d.IntelThisTurn = Math.Max(0, d.IntelThisTurn - 1);
+            if (Value(data.turn_yield_intel) > 0)
+            {
+                d.IntelThisTurn = Math.Max(0, d.IntelThisTurn - 1);
+                // Terra v0.27 #8: the refunded array no longer counts as intel spend or as part of the open batch.
+                IntelBudget.Refund(MemoryOf(core.PlayerData.PlayerID).Intel, GameManager.CurrentTurn, Value(data.build_cost_energy));
+            }
         }
 
         // ---- logging -------------------------------------------------------------------------------
