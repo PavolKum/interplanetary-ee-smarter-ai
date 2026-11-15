@@ -502,6 +502,11 @@ namespace InterplanetaryAI
                         if (!SafeCompleted(tech, id, pid) && !s_refused.Contains(pid + ":" + id)) urgent.Add(id);
                     }
                 }
+                // v0.27.1 (Terra v0.27 #5): with lasers on, their technology is urgent from LaserResearchFromTurn, after the counters.
+                string laserTech = Plugin.LaserTech.Value;
+                if (LaserPolicy.ResearchUrgent(Plugin.LasersActive, laserTech, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value)
+                    && !urgent.Contains(laserTech) && !SafeCompleted(tech, laserTech, pid) && !s_refused.Contains(pid + ":" + laserTech))
+                    urgent.Add(laserTech);
                 // v0.11.1 (Terra v0.11 #5): the engine queues a target with its prerequisites, so waiting for an empty queue
                 // could delay the counter by a whole chain. An urgent counter not yet queued replaces the queue once
                 // (research progress is kept per technology).
@@ -546,9 +551,6 @@ namespace InterplanetaryAI
                     plan = new List<string>(urgent);
                     plan.AddRange(Plugin.ResearchPlanIds);
                 }
-                // v0.27: with lasers on, their technology goes to the front of the plan from LaserResearchFromTurn.
-                if (Plugin.LasersActive)
-                    plan = LaserPolicy.ResearchPlan(plan, Plugin.LaserTech.Value, true, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value);
                 // v0.14.1 (Sol v0.14 #3): queue up to ResearchQueueDepth plan targets at once. The game spends science down the
                 // queue and keeps the excess at its end (PlayerTechnologyHandler); with one target at a time the queue ran out
                 // each turn a tech finished and science sat banked until the next boundary.

@@ -256,10 +256,17 @@ def evaluate(rows, human="jogi", only=None):
         gate(res, i12, "UNTESTED", "%d blind war records lack queued / intelSpent / intelCredited" % len(incomplete))
     else:
         gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
+    # v0.27.1 (Terra v0.27 #4, #6): the laser funnel. selected = put up for firing; paid = the game took the energy.
     lf = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
-    if lf:
-        gate(res, "INFO lasers", "INFO", "%d AI-turns with lasers (first T%s), most %d at once, %d aimed, %d fired" % (
-            len(lf), min(r.get("t", 0) for r in lf), max(r.get("lasers", 0) for r in lf), sum(r.get("aimed", 0) for r in lf), sum(r.get("fired", 0) for r in lf)))
+    lp = [r for r in rows if r.get("e") == "laser-paid" and r.get("ai") in ais]
+    lonly = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("lasersOnly")]
+    if lf or lp or lonly:
+        paid = [r for r in lp if r.get("paid")]
+        detail = "most lasers owned %d; %d AI-turns with a laser at firing time (first T%s); aimed %d, selected %d, paid %d (%d energy), refused %d" % (
+            max([r.get("lasers", 0) for r in rows if r.get("e") == "director" and r.get("ai") in ais] or [0]), len(lf),
+            min(r.get("t", 0) for r in lf) if lf else "-", sum(r.get("aimed", 0) for r in lf), sum(r.get("selected", r.get("fired", 0)) for r in lf),
+            len(paid), sum(r.get("energyPaid", 0) for r in paid), len(lp) - len(paid))
+        gate(res, "INFO lasers", "INFO" if paid else "UNTESTED", detail if paid else "no laser paid a shot (%s)" % detail)
     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
     if pf:
         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (

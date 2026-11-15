@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.27.0";
+        public const string VERSION = "0.27.1";
 
         internal static ManualLogSource Log;
 
@@ -858,7 +858,7 @@ namespace InterplanetaryAI
             LasersOnly = Config.Bind("Lasers", "LasersOnly", false,
                 "v0.27 TEST SWITCH: with EnableLasers on and the laser patches installed, the Smarter AI buys no weapon but lasers (no railguns, missiles, coilcannons or superweapons). For a throwaway match that exercises only the laser path.");
             LaserResearchFromTurn = Config.Bind("Lasers", "LaserResearchFromTurn", 12,
-                "v0.27: with lasers on, the laser technology (LaserTech) moves to the front of the research plan from this turn. The plans have it near their end. -1 = leave the plan alone.");
+                "v0.27: with lasers on, the laser technology (LaserTech) is researched as urgent from this turn (after counter research; one queue preemption). The plans have it near their end. -1 = leave the plan alone.");
             LaserTech = Config.Bind("Lasers", "LaserTech", "tec_GammaRayLasers", "v0.27: the technology that unlocks the Laser building.");
             DecisionLog = Config.Bind("Logging", "DecisionLog", true,
                 "Write one JSON line per AI decision to BepInEx/InterplanetaryAI/decisions-<start time>.jsonl.");

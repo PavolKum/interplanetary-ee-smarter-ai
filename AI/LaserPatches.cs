@@ -39,7 +39,83 @@ namespace InterplanetaryAI
         private static readonly FieldInfo s_goalHitting = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_hittingWeapons");
         private static readonly FieldInfo s_goalMissing = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_missingWeapons");
 
-        internal const int PatchCount = 6;
+        private static readonly FieldInfo s_handlerPlayer = AccessTools.Field(typeof(PlayerWeaponHandler), "m_playerData");
+
+        internal const int PatchCount = 7;
+
+        // v0.27.1 (Terra v0.27 #2): lasers stay out of the ordinary volley's lists, quota, call-off and history.
+        internal static void StripLasers(List<AITrajectoryWeapon> hitting, List<AITrajectoryWeapon> missing)
+        {
+            if (hitting != null) hitting.RemoveAll(w => w is AILaserTrajectoryWeapon);
+            if (missing != null) missing.RemoveAll(w => w is AILaserTrajectoryWeapon);
+        }
+
+        internal static int CountNonLasers(List<AITrajectoryWeapon> list)
+        {
+            int n = 0;
+            if (list != null)
+            {
+                foreach (AITrajectoryWeapon w in list)
+                {
+                    if (!(w is AILaserTrajectoryWeapon)) n++;
+                }
+            }
+            return n;
+        }
+
+        // v0.27.1 (Terra v0.27 #1): firing energy of the lasers that can fire this turn (built, powered).
+        internal static int FiringReserve(PlayerData me)
+        {
+            int sum = 0;
+            try
+            {
+                if (me == null || me.WeaponHandler == null || me.WeaponHandler.Weapons == null) return 0;
+                foreach (WeaponGameplayData weapon in me.WeaponHandler.Weapons)
+                {
+                    if (weapon == null || !weapon.IsLaser || weapon.Building == null) continue;
+                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || weapon.Building.Power == null || !weapon.Building.Power.HasPower) continue;
+                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
+                    if (live != null) sum += Math.Max(0, (int)live.EnergyFiringCost);
+                }
+            }
+            catch (Exception e)
+            {
+                ReportOnce("laser-reserve", e);
+            }
+            return sum;
+        }
+
+        // v0.27.1 (Terra v0.27 #6): what a Smarter AI's laser actually paid (the game checks the energy here).
+        private static void LaserPaidPrefix(PlayerWeaponHandler __instance, out int __state)
+        {
+            __state = -1;
+            try
+            {
+                PlayerData me = s_handlerPlayer != null ? s_handlerPlayer.GetValue(__instance) as PlayerData : null;
+                if (me != null && Plugin.Active && Plugin.IsSmart(me)) __state = me.ResourceHandler.Energy;
+            }
+            catch (Exception e)
+            {
+                ReportOnce("laser-paid-snapshot", e);
+            }
+        }
+
+        private static void LaserPaidPostfix(PlayerWeaponHandler __instance, WeaponGameplayData weapon, PlayerWeaponTargetingResult __result, int __state)
+        {
+            if (__state < 0) return;
+            try
+            {
+                PlayerData me = s_handlerPlayer.GetValue(__instance) as PlayerData;
+                bool paid = __result != null && __result.IsFirstPhaseTargeted;
+                Plugin.WriteDecision(new Json().Str("e", "laser-paid").Int("t", GameManager.CurrentTurn).Str("ai", me.UserNickName)
+                    .Str("wid", weapon != null && weapon.WeaponData != null ? weapon.WeaponData.id.Value : "").Bool("paid", paid)
+                    .Int("energyPaid", Math.Max(0, __state - me.ResourceHandler.Energy)).ToString());
+            }
+            catch (Exception e)
+            {
+                ReportOnce("laser-paid", e);
+            }
+        }
 
         private static readonly HashSet<string> s_reportedErrors = new HashSet<string>();
 
@@ -58,10 +134,9 @@ namespace InterplanetaryAI
                 List<AITrajectoryWeapon> missing = s_goalMissing.GetValue(__instance) as List<AITrajectoryWeapon>;
                 List<AITrajectoryWeapon> all = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
                 if (hitting == null || all == null) return;
-                hitting.RemoveAll(w => w is AILaserTrajectoryWeapon);
-                if (missing != null) missing.RemoveAll(w => w is AILaserTrajectoryWeapon);
+                StripLasers(hitting, missing);
                 bool mayFire = StrategyPatches.LasersMayFire(core.PlayerData.PlayerID);
-                int lasers = 0, aimed = 0, fired = 0;
+                int lasers = 0, aimed = 0, selected = 0;
                 foreach (AITrajectoryWeapon w in all)
                 {
                     AILaserTrajectoryWeapon laser = w as AILaserTrajectoryWeapon;
@@ -71,12 +146,13 @@ namespace InterplanetaryAI
                     aimed++;
                     if (!mayFire || hitting.Contains(w)) continue;
                     hitting.Add(w);
-                    fired++;
+                    selected++;
                 }
                 if (lasers > 0)
                 {
                     Plugin.WriteDecision(new Json().Str("e", "laser-fire").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
-                        .Int("lasers", lasers).Int("aimed", aimed).Int("fired", fired).Bool("mayFire", mayFire).ToString());
+                        .Int("lasers", lasers).Int("aimed", aimed).Int("selected", selected).Bool("mayFire", mayFire)
+                        .Int("reserve", FiringReserve(core.PlayerData)).ToString());
                 }
             }
             catch (Exception e)
@@ -243,6 +319,8 @@ namespace InterplanetaryAI
             installed += Patch(harmony, AccessTools.Method(typeof(AITargetWeapons), "CalculateTrajectory"), "CalculateTrajectoryPrefix", null);
             if (s_goalCore != null && s_goalWeapons != null && s_goalHitting != null && s_goalMissing != null)
                 installed += Patch(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "TargetWeapons"), "GoalLasersPrefix", null, Priority.Last);
+            if (s_handlerPlayer != null)
+                installed += PatchPair(harmony, AccessTools.Method(typeof(PlayerWeaponHandler), "CompleteLaserFirstPhaseTargeting"), "LaserPaidPrefix", "LaserPaidPostfix");
             if (installed == PatchCount && (s_constructionMatches != 3 || s_targetingMatches != 1))
             {
                 Plugin.Log.LogError("Lasers: IL did not match (construction " + s_constructionMatches + "/3, targeting " + s_targetingMatches + "/1).");
@@ -255,6 +333,21 @@ namespace InterplanetaryAI
                 return 0;
             }
             return installed;
+        }
+
+        private static int PatchPair(Harmony harmony, MethodInfo target, string prefix, string postfix)
+        {
+            try
+            {
+                if (target == null) return 0;
+                harmony.Patch(target, prefix: new HarmonyMethod(typeof(LaserPatches), prefix), postfix: new HarmonyMethod(typeof(LaserPatches), postfix));
+                return 1;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("Lasers: patch on " + target + " failed: " + e);
+                return 0;
+            }
         }
 
         private static int Patch(Harmony harmony, MethodInfo target, string prefix, string transpiler, int priority = -1)

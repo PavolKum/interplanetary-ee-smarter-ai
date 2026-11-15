@@ -1615,13 +1615,15 @@ namespace InterplanetaryAI.Tests
             Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, true), "lasers only: a laser");
             Check(LaserPolicy.MayFire(true, true) && !LaserPolicy.MayFire(true, false), "lasers fire at war, not in peace");
             Check(LaserPolicy.MayFire(false, false), "no strategy decision: lasers as the game would");
-            List<string> lp = new List<string> { "tec_A", "tec_GammaRayLasers", "tec_B" };
-            List<string> lf = LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 12, 12);
-            Check(lf.Count == 3 && lf[0] == "tec_GammaRayLasers" && lf[1] == "tec_A" && lf[2] == "tec_B", "laser tech to the front, once");
-            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 11, 12)[0] == "tec_A", "laser tech waits for its turn");
-            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", false, 20, 12)[0] == "tec_A", "lasers off: the plan as it was");
-            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 20, -1)[0] == "tec_A", "laser research turn -1: the plan as it was");
-            Check(LaserPolicy.ResearchPlan(lp, "", true, 20, 12).Count == 3, "no laser tech id: the plan as it was");
+            Check(LaserPolicy.ResearchUrgent(true, "tec_GammaRayLasers", 12, 12) && !LaserPolicy.ResearchUrgent(true, "tec_GammaRayLasers", 11, 12), "laser research is urgent from its turn");
+            Check(!LaserPolicy.ResearchUrgent(false, "tec_GammaRayLasers", 20, 12), "lasers off: no urgent laser research");
+            Check(!LaserPolicy.ResearchUrgent(true, "tec_GammaRayLasers", 20, -1), "laser research turn -1: never");
+            Check(!LaserPolicy.ResearchUrgent(true, "", 20, 12), "no laser tech id: never");
+            Check(LaserPolicy.ReleasedEnergy(7250, 900, true) == 6350, "a held war turn keeps 900 E for the lasers");
+            Check(LaserPolicy.ReleasedEnergy(7250, 900, false) == 7250, "lasers may not fire: the whole reservation is released");
+            Check(LaserPolicy.ReleasedEnergy(600, 900, true) == 0 && LaserPolicy.ReleasedEnergy(600, -5, true) == 600, "the release is never negative");
+            Check(LaserPolicy.BuyBlocked("type_Laser", true) && !LaserPolicy.BuyBlocked("type_Laser", false), "no laser is bought while blind");
+            Check(!LaserPolicy.BuyBlocked("type_Railgun", true), "a railgun is bought blind as before");
 
             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");

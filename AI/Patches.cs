@@ -345,6 +345,7 @@ namespace InterplanetaryAI
                         continue;
                     }
                     if (!IsOperational(me, w)) continue;
+                    if (w.IsLaser) continue; // v0.27.1 (Terra v0.27 #2): a laser is in neither accuracy class
                     if (IsGuided(w)) guided++;
                     else unguided++;
                 }
@@ -677,6 +678,9 @@ namespace InterplanetaryAI
                 List<AITrajectoryWeapon> hitList = (List<AITrajectoryWeapon>)s_goalHitting.GetValue(__instance);
                 List<AITrajectoryWeapon> missList = (List<AITrajectoryWeapon>)s_goalMissing.GetValue(__instance);
                 List<AITrajectoryWeapon> allList = s_goalWeapons != null ? s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon> : null;
+                // v0.27.1 (Terra v0.27 #2): lasers leave the lists before the quota, the fire-plan record and the call-off see
+                // them (the refresh above put them back). LaserPatches.GoalLasersPrefix adds the aimed ones at the very end.
+                LaserPatches.StripLasers(hitList, missList);
                 if (shooter != null && hitList != null)
                 {
                     PlayerData me = shooter.PlayerData;
@@ -798,7 +802,7 @@ namespace InterplanetaryAI
                 // v0.12: failures count as "out of reach" only where most weapons at that target found a trajectory.
                 int unreachableMarked = Plugin.Reach.ReportTurn(reachKeys, reachTargets, reachFound, turn, Plugin.ReachFailMinShare.Value);
                 // v0.10: strike history follows what was actually put up for firing (0 on a hold turn).
-                StrategyPatches.ReportFired(core.PlayerData.PlayerID, (hitting != null ? hitting.Count : 0) + (missing != null ? missing.Count : 0),
+                StrategyPatches.ReportFired(core.PlayerData.PlayerID, LaserPatches.CountNonLasers(hitting) + LaserPatches.CountNonLasers(missing), // v0.27.1: lasers are no volley
                     assignedById, primaryById);
 
                 Plugin.WriteDecision(new Json()

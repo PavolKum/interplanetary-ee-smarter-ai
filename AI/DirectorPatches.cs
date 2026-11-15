@@ -141,6 +141,7 @@ namespace InterplanetaryAI
             public bool Blind;                     // no strike candidate visible now on the committed target (Sol v0.16 F6)
             public int TargetCandidates;
             public bool WarBlind;                   // v0.26: at war, aimed weapons, no strike candidate
+            public int Lasers;                      // v0.27.1: own laser buildings, built or under construction
             public int ForwardDefenseNeed;
             public int RepairHeld;                 // energy repairs left for the defense reserve this turn
             public int ReserveWanted;              // defense reserve asked for before the recovery cap
@@ -416,6 +417,8 @@ namespace InterplanetaryAI
                 if (building == null || building.IsCity || building.BuildingData == null) continue;
                 if (IsAimedWeapon(building.BuildingData) && (building.CurrentState == BaseBuilding.BuildingState.Normal
                     || building.CurrentState == BaseBuilding.BuildingState.UnderConstruction)) d.AimedWeapons++;
+                if (IsLaserBuilding(building.BuildingData) && (building.CurrentState == BaseBuilding.BuildingState.Normal
+                    || building.CurrentState == BaseBuilding.BuildingState.UnderConstruction)) d.Lasers++;
                 if (building.CurrentState != BaseBuilding.BuildingState.Normal) continue;
                 d.NonCityBuildings++;
                 if (Value(building.BuildingData.turn_yield_counterintel) > 0) d.OwnCounterintel++;
@@ -600,7 +603,8 @@ namespace InterplanetaryAI
                 ReportOnce("target-candidates", e);
             }
             // v0.16 item 5: credit this turn's energy to the intel budget once, then judge an open batch on what we see now.
-            d.WarBlind = IntelBudget.WarBlind(d.War, d.Blind, d.AimedWeapons); // v0.26
+            // v0.27.1 (Terra v0.27 #3): lasers need sight as well; a lasers-only AI wants it before it buys the first one.
+            d.WarBlind = IntelBudget.WarBlind(d.War, d.Blind, d.AimedWeapons + d.Lasers + (Plugin.LasersActive && Plugin.LasersOnly.Value ? 1 : 0));
             if (memory.CreditedTurn != turn)
             {
                 memory.Intel.CreditedEnergy += Math.Max(0, me.ResourceHandler.EnergyProductionPerTurn);
@@ -1187,6 +1191,13 @@ namespace InterplanetaryAI
         // ---- weapons -------------------------------------------------------------------------------
 
         // v0.12: a weapon that needs a trajectory search: not a laser (fired directly) and not a superweapon (savings logic).
+        private static bool IsLaserBuilding(BuildingData data)
+        {
+            if (data == null || !data.weapon_functionality.IsValueSet) return false;
+            WeaponData weapon = GameDataFileManager.GetDataFile<WeaponsData>().GetWeapon(data.weapon_functionality.Value);
+            return weapon != null && weapon.type.IsValueSet && LaserPolicy.IsLaserType(weapon.type.Value);
+        }
+
         private static bool IsAimedWeapon(BuildingData data)
         {
             if (data == null || !data.weapon_functionality.IsValueSet) return false;
@@ -1387,6 +1398,11 @@ namespace InterplanetaryAI
                 // v0.27: lasers only while the laser patches are installed (v0.26 and earlier offered them on the switch
                 // alone, also when the patches had refused to install); the LasersOnly test switch drops every other type.
                 if (!LaserPolicy.WeaponTypeAllowed(type, Plugin.LasersActive, Plugin.LasersOnly.Value)) continue;
+                if (LaserPolicy.BuyBlocked(type, d.Blind)) // Terra v0.27 #3
+                {
+                    d.GuidedRefused++;
+                    continue;
+                }
                 if (atCap && IsAimedWeapon(data)) continue;
                 int firing = (int)Math.Round((weapon.firing_cost_energy.IsValueSet ? weapon.firing_cost_energy.Value : 0) * globalFiring);
                 if (d.Upkeep + firing > upkeepCap) continue;
@@ -3502,7 +3518,7 @@ namespace InterplanetaryAI
                 .Int("intelProbes", MemoryOf(core.PlayerData.PlayerID).Intel.Probes).Int("intelLidar", d.IntelLidar)
                 .Int("intelUpgradesQueued", d.IntelUpgradesThisTurn).Int("intelBatchTurn", MemoryOf(core.PlayerData.PlayerID).Intel.BatchTurn)
                 .Int("intelBatchBought", MemoryOf(core.PlayerData.PlayerID).Intel.BatchBought)
-                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
+                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("lasers", d.Lasers).Bool("lasersOnly", Plugin.LasersActive && Plugin.LasersOnly.Value).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
                 .Int("repairHeld", d.RepairHeld).Int("reserveWanted", d.ReserveWanted)
                 .Int("reserveShortfall", Math.Max(0, d.ReserveWanted - d.DefenseReserve)).Int("defenseUpgrades", d.DefenseUpgradesThisTurn)
                 .Str("keyTechs", KeyTechs(core.PlayerData)).Str("upgradedDefenses", UpgradedDefenses(core.PlayerData))

@@ -342,7 +342,9 @@ namespace InterplanetaryAI
         // Nothing fires this turn, so the firing cost the game reserved is free for construction.
         private static void Release(AICore core, State state)
         {
-            int energyBack = Math.Max(0, core.Resources.EnergyUpkeep);
+            // v0.27.1 (Terra v0.27 #1): the lasers' firing energy stays reserved when they may fire on this held turn.
+            bool lasersMayFire = Plugin.LasersActive && LaserPolicy.MayFire(state.Decision != null, state.Decision != null && state.Decision.War);
+            int energyBack = LaserPolicy.ReleasedEnergy(core.Resources.EnergyUpkeep, lasersMayFire ? LaserPatches.FiringReserve(core.PlayerData) : 0, lasersMayFire);
             int materialBack = Math.Max(0, core.Resources.MaterialUpkeep);
             core.Resources.Energy += energyBack;
             core.Resources.Material += materialBack;

@@ -162,21 +162,25 @@ namespace InterplanetaryAI.Brain
             return !hasDecision || war;
         }
 
-        // The research plan with the laser technology in front, from fromTurn on (the plans have it near their end, about
-        // T40; a human reaches it at about T21). fromTurn < 0 or an empty id = the plan unchanged.
-        public static List<string> ResearchPlan(IList<string> plan, string laserTech, bool lasersActive, int turn, int fromTurn)
+        // v0.27.1 (Terra v0.27 #5): the laser technology is researched like an urgent counter (after the counters, one
+        // queue preemption) from fromTurn on: the plans have it near their end, about T40; a human reaches it at about T21.
+        // fromTurn < 0 or an empty id = never.
+        public static bool ResearchUrgent(bool lasersActive, string laserTech, int turn, int fromTurn)
         {
-            List<string> result = new List<string>();
-            bool front = lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
-            if (front) result.Add(laserTech);
-            if (plan != null)
-            {
-                foreach (string tech in plan)
-                {
-                    if (!front || tech != laserTech) result.Add(tech);
-                }
-            }
-            return result;
+            return lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
+        }
+
+        // v0.27.1 (Terra v0.27 #1): on a held turn the reserved firing energy goes back to construction, except what the
+        // lasers need when they may fire (they are outside the hold).
+        public static int ReleasedEnergy(int upkeep, int laserReserve, bool lasersMayFire)
+        {
+            return Math.Max(0, upkeep - (lasersMayFire ? Math.Max(0, laserReserve) : 0));
+        }
+
+        // v0.27.1 (Terra v0.27 #3): a laser hits only a building the AI sees now; none is bought while blind.
+        public static bool BuyBlocked(string type, bool blind)
+        {
+            return blind && IsLaserType(type);
         }
     }
 
