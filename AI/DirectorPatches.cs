@@ -982,6 +982,7 @@ namespace InterplanetaryAI
 
         private static bool TryBuySuperweapon(AIConstruction construction, AICore core, EconomyPatches.AiEconomyState economy, DirectorState d)
         {
+            if (Plugin.LasersActive && Plugin.LasersOnly.Value) return false; // v0.27 test switch: no superweapon either
             // v0.16 (Sol v0.16 F6): a Nuclear Missile is a precision weapon; no purchase while the target offers no candidate.
             if (Plugin.BlindArtillery.Value && d.Blind && economy.Goal != null && economy.Goal.Building != null
                 && economy.Goal.Building.weapon_functionality.IsValueSet && IsPrecisionWeapon(economy.Goal.Building.weapon_functionality.Value))
@@ -1383,7 +1384,9 @@ namespace InterplanetaryAI
                 WeaponData weapon = weapons.GetWeapon(data.weapon_functionality.Value);
                 if (weapon == null) continue;
                 string type = weapon.type.IsValueSet ? weapon.type.Value : "";
-                if (!Plugin.EnableLasers.Value && (type == "type_Laser" || type == "type_EMPLaser" || type == "type_SolarLaser")) continue;
+                // v0.27: lasers only while the laser patches are installed (v0.26 and earlier offered them on the switch
+                // alone, also when the patches had refused to install); the LasersOnly test switch drops every other type.
+                if (!LaserPolicy.WeaponTypeAllowed(type, Plugin.LasersActive, Plugin.LasersOnly.Value)) continue;
                 if (atCap && IsAimedWeapon(data)) continue;
                 int firing = (int)Math.Round((weapon.firing_cost_energy.IsValueSet ? weapon.firing_cost_energy.Value : 0) * globalFiring);
                 if (d.Upkeep + firing > upkeepCap) continue;

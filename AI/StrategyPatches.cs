@@ -84,6 +84,13 @@ namespace InterplanetaryAI
             return s_states.TryGetValue(playerId, out s) ? s.Decision : null;
         }
 
+        // v0.27: lasers fire at war whatever the volley decision (LaserPolicy.MayFire).
+        internal static bool LasersMayFire(int playerId)
+        {
+            StrategyDecision d = Latest(playerId);
+            return LaserPolicy.MayFire(d != null, d != null && d.War);
+        }
+
         internal static bool HoldFire(int playerId)
         {
             StrategyDecision d = Latest(playerId);

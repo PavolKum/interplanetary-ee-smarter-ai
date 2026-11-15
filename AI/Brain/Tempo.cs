@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace InterplanetaryAI.Brain
 {
@@ -135,6 +136,47 @@ namespace InterplanetaryAI.Brain
             int left = Math.Max(1, turnsLeft);
             int dur = extraTurns <= 0 ? left : Math.Min(extraTurns, left);
             return Math.Max(0f, drain) * left + extraDrain * dur <= planetPool;
+        }
+    }
+
+    // v0.27: the experimental laser switch ([Lasers] EnableLasers) made testable. Pure rules; the hooks are in LaserPatches.
+    public static class LaserPolicy
+    {
+        public static bool IsLaserType(string type)
+        {
+            return type == "type_Laser" || type == "type_EMPLaser" || type == "type_SolarLaser";
+        }
+
+        // A weapon type the director may buy. lasersActive = the laser patches are installed (not just switched on):
+        // without them a laser is never aimed. lasersOnly = the test switch: nothing but lasers.
+        public static bool WeaponTypeAllowed(string type, bool lasersActive, bool lasersOnly)
+        {
+            if (IsLaserType(type)) return lasersActive;
+            return !(lasersActive && lasersOnly);
+        }
+
+        // Lasers are outside the volley logic (no saturation, no pulse, no accuracy quota): they fire whenever the AI is
+        // at war, also on a turn the strategy holds the other weapons. No strategy decision = the native behaviour.
+        public static bool MayFire(bool hasDecision, bool war)
+        {
+            return !hasDecision || war;
+        }
+
+        // The research plan with the laser technology in front, from fromTurn on (the plans have it near their end, about
+        // T40; a human reaches it at about T21). fromTurn < 0 or an empty id = the plan unchanged.
+        public static List<string> ResearchPlan(IList<string> plan, string laserTech, bool lasersActive, int turn, int fromTurn)
+        {
+            List<string> result = new List<string>();
+            bool front = lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
+            if (front) result.Add(laserTech);
+            if (plan != null)
+            {
+                foreach (string tech in plan)
+                {
+                    if (!front || tech != laserTech) result.Add(tech);
+                }
+            }
+            return result;
         }
     }
 

@@ -40,3 +40,9 @@ intel-warblind-no-weapon	Brain/Tempo.cs	return war && blind && aimedWeapons > 0;
 intel-war-evalturns-off	Brain/Tempo.cs	return warBlind && warEvalTurns > 0 ? Math.Min(evalTurns, warEvalTurns) : evalTurns;	return evalTurns;	judged after one turn
 intel-war-cap-always	Brain/Tempo.cs	return warBlind ? Math.Max(cap, warCap) : cap;	return Math.Max(cap, warCap);	higher intel cap
 intel-candidates-not-recorded	Brain/Tempo.cs	                s.BatchCandidatesBefore = candidates;		records the candidates
+laser-allowed-without-patches	Brain/Tempo.cs	if (IsLaserType(type)) return lasersActive;	if (IsLaserType(type)) return true;	only while the laser patches
+laser-only-ignored	Brain/Tempo.cs	return !(lasersActive && lasersOnly);	return true;	no railgun
+laser-only-without-patches	Brain/Tempo.cs	return !(lasersActive && lasersOnly);	return !lasersOnly;	without the patches
+laser-fires-in-peace	Brain/Tempo.cs	return !hasDecision || war;	return true;	not in peace
+laser-research-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&& fromTurn >= 0;	waits for its turn
+laser-research-duplicate	Brain/Tempo.cs	if (!front || tech != laserTech) result.Add(tech);	result.Add(tech);	to the front, once

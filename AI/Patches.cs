@@ -690,7 +690,8 @@ namespace InterplanetaryAI
                         {
                             WeaponGameplayData wd = w != null && w.TargetableWeapon != null ? w.TargetableWeapon.Weapon : null;
                             bool blindGuided = Plugin.BlindArtillery.Value && IsGuidedTrajectory(w) && CandidatesFor(me, w, cache) <= 0;
-                            if (wd == null || !registered.Contains(wd) || !IsOperational(me, wd) || blindGuided) excluded.Add(w);
+                            // v0.27: a laser is outside the class quota (LaserPatches.GoalLasersPrefix places it).
+                            if (wd == null || !registered.Contains(wd) || !IsOperational(me, wd) || blindGuided || w is AILaserTrajectoryWeapon) excluded.Add(w);
                         }
                     }
                     int[] quota;

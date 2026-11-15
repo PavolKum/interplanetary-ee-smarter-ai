@@ -4,6 +4,8 @@ using System.Reflection;
 using HarmonyLib;
 using Interplanetary.AI;
 using Interplanetary.AI.Trajectories;
+using Interplanetary.GameEngine;
+using InterplanetaryAI.Brain;
 using Interplanetary.PlayerDataManagement;
 using Interplanetary.Prefabs;
 using Interplanetary.Weapons;
@@ -32,7 +34,56 @@ namespace InterplanetaryAI
         private static readonly FieldInfo s_toCalculate = AccessTools.Field(typeof(AITargetWeapons), "m_trajectoriesToCalculate");
         private static readonly MethodInfo s_isLaser = AccessTools.PropertyGetter(typeof(WeaponGameplayData), "IsLaser");
 
+        private static readonly FieldInfo s_goalCore = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_core");
+        private static readonly FieldInfo s_goalWeapons = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_weapons");
+        private static readonly FieldInfo s_goalHitting = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_hittingWeapons");
+        private static readonly FieldInfo s_goalMissing = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_missingWeapons");
+
+        internal const int PatchCount = 6;
+
         private static readonly HashSet<string> s_reportedErrors = new HashSet<string>();
+
+        // ---- v0.27: lasers and the firing lists -------------------------------------------------
+        // Runs after the hold-fire / accuracy prefix (Priority.Last). That prefix clears the lists on a held turn and
+        // shapes them for the accuracy quota; neither applies to a laser. Here every laser leaves both lists, and each
+        // laser that found its primary target goes back into the hitting list when LaserPolicy.MayFire.
+        private static void GoalLasersPrefix(AIWeaponTargetingGoal __instance)
+        {
+            try
+            {
+                if (!Plugin.Active || __instance.AreWeaponsTargeted) return;
+                AICore core = s_goalCore.GetValue(__instance) as AICore;
+                if (core == null || core.PlayerData == null || !Plugin.IsSmart(core.PlayerData)) return;
+                List<AITrajectoryWeapon> hitting = s_goalHitting.GetValue(__instance) as List<AITrajectoryWeapon>;
+                List<AITrajectoryWeapon> missing = s_goalMissing.GetValue(__instance) as List<AITrajectoryWeapon>;
+                List<AITrajectoryWeapon> all = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
+                if (hitting == null || all == null) return;
+                hitting.RemoveAll(w => w is AILaserTrajectoryWeapon);
+                if (missing != null) missing.RemoveAll(w => w is AILaserTrajectoryWeapon);
+                bool mayFire = StrategyPatches.LasersMayFire(core.PlayerData.PlayerID);
+                int lasers = 0, aimed = 0, fired = 0;
+                foreach (AITrajectoryWeapon w in all)
+                {
+                    AILaserTrajectoryWeapon laser = w as AILaserTrajectoryWeapon;
+                    if (laser == null) continue;
+                    lasers++;
+                    if (!laser.HasFoundPrimaryTargetTrajectory || laser.TargetPlanet == null) continue;
+                    aimed++;
+                    if (!mayFire || hitting.Contains(w)) continue;
+                    hitting.Add(w);
+                    fired++;
+                }
+                if (lasers > 0)
+                {
+                    Plugin.WriteDecision(new Json().Str("e", "laser-fire").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
+                        .Int("lasers", lasers).Int("aimed", aimed).Int("fired", fired).Bool("mayFire", mayFire).ToString());
+                }
+            }
+            catch (Exception e)
+            {
+                ReportOnce("laser-goal", e);
+            }
+        }
 
         // ---- lift the bans --------------------------------------------------------------------
 
@@ -190,26 +241,29 @@ namespace InterplanetaryAI
             installed += Patch(harmony, AccessTools.Method(typeof(AILaserTrajectoryWeapon), "setBuildingsToTry"), "SetBuildingsToTryPrefix", null);
             installed += Patch(harmony, AccessTools.Method(typeof(AILaserTrajectoryWeapon), "Update"), "UpdatePrefix", null);
             installed += Patch(harmony, AccessTools.Method(typeof(AITargetWeapons), "CalculateTrajectory"), "CalculateTrajectoryPrefix", null);
-            if (installed == 5 && (s_constructionMatches != 3 || s_targetingMatches != 1))
+            if (s_goalCore != null && s_goalWeapons != null && s_goalHitting != null && s_goalMissing != null)
+                installed += Patch(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "TargetWeapons"), "GoalLasersPrefix", null, Priority.Last);
+            if (installed == PatchCount && (s_constructionMatches != 3 || s_targetingMatches != 1))
             {
                 Plugin.Log.LogError("Lasers: IL did not match (construction " + s_constructionMatches + "/3, targeting " + s_targetingMatches + "/1).");
                 installed = 0;
             }
-            if (installed < 5)
+            if (installed < PatchCount)
             {
-                Plugin.Log.LogError("Lasers: only " + installed + " of 5 laser patches installed; removing them so the native ban stays intact.");
+                Plugin.Log.LogError("Lasers: only " + installed + " of " + PatchCount + " laser patches installed; removing them so the native ban stays intact.");
                 harmony.UnpatchSelf(); // dedicated instance: removes only the laser patches
                 return 0;
             }
             return installed;
         }
 
-        private static int Patch(Harmony harmony, MethodInfo target, string prefix, string transpiler)
+        private static int Patch(Harmony harmony, MethodInfo target, string prefix, string transpiler, int priority = -1)
         {
             try
             {
                 if (target == null) return 0;
                 HarmonyMethod pre = prefix == null ? null : new HarmonyMethod(typeof(LaserPatches), prefix);
+                if (pre != null && priority >= 0) pre.priority = priority;
                 HarmonyMethod trans = transpiler == null ? null : new HarmonyMethod(typeof(LaserPatches), transpiler);
                 harmony.Patch(target, prefix: pre, transpiler: trans);
                 return 1;

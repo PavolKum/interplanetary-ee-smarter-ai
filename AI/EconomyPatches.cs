@@ -546,6 +546,9 @@ namespace InterplanetaryAI
                     plan = new List<string>(urgent);
                     plan.AddRange(Plugin.ResearchPlanIds);
                 }
+                // v0.27: with lasers on, their technology goes to the front of the plan from LaserResearchFromTurn.
+                if (Plugin.LasersActive)
+                    plan = LaserPolicy.ResearchPlan(plan, Plugin.LaserTech.Value, true, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value);
                 // v0.14.1 (Sol v0.14 #3): queue up to ResearchQueueDepth plan targets at once. The game spends science down the
                 // queue and keeps the excess at its end (PlayerTechnologyHandler); with one target at a time the queue ran out
                 // each turn a tech finished and science sat banked until the next boundary.

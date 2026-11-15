@@ -1594,6 +1594,22 @@ namespace InterplanetaryAI.Tests
             IntelBidState w5 = new IntelBidState { CreditedEnergy = 200000f };
             IntelBudget.Record(w5, 25, 1600f, 0, 1, 3);
             Check(w5.BatchCandidatesBefore == 3, "a batch records the candidates it started with");
+            // v0.27: lasers.
+            Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, false) && !LaserPolicy.WeaponTypeAllowed("type_Laser", false, false), "a laser only while the laser patches are installed");
+            Check(!LaserPolicy.WeaponTypeAllowed("type_EMPLaser", false, true) && !LaserPolicy.WeaponTypeAllowed("type_SolarLaser", false, false), "EMP and solar lasers are lasers too");
+            Check(LaserPolicy.WeaponTypeAllowed("type_Railgun", true, false) && LaserPolicy.WeaponTypeAllowed("type_Railgun", false, false), "a railgun as before");
+            Check(!LaserPolicy.WeaponTypeAllowed("type_Railgun", true, true), "lasers only: no railgun");
+            Check(LaserPolicy.WeaponTypeAllowed("type_Railgun", false, true), "lasers only without the patches changes nothing");
+            Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, true), "lasers only: a laser");
+            Check(LaserPolicy.MayFire(true, true) && !LaserPolicy.MayFire(true, false), "lasers fire at war, not in peace");
+            Check(LaserPolicy.MayFire(false, false), "no strategy decision: lasers as the game would");
+            List<string> lp = new List<string> { "tec_A", "tec_GammaRayLasers", "tec_B" };
+            List<string> lf = LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 12, 12);
+            Check(lf.Count == 3 && lf[0] == "tec_GammaRayLasers" && lf[1] == "tec_A" && lf[2] == "tec_B", "laser tech to the front, once");
+            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 11, 12)[0] == "tec_A", "laser tech waits for its turn");
+            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", false, 20, 12)[0] == "tec_A", "lasers off: the plan as it was");
+            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 20, -1)[0] == "tec_A", "laser research turn -1: the plan as it was");
+            Check(LaserPolicy.ResearchPlan(lp, "", true, 20, 12).Count == 3, "no laser tech id: the plan as it was");
 
             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");

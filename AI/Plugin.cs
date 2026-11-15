@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.26.0";
+        public const string VERSION = "0.27.0";
 
         internal static ManualLogSource Log;
 
@@ -57,6 +57,10 @@ namespace InterplanetaryAI
         internal static ConfigEntry<bool> ResearchPlanEnabled;
         internal static ConfigEntry<string> ResearchPlan;
         internal static ConfigEntry<bool> EnableLasers;
+        internal static ConfigEntry<bool> LasersOnly;            // v0.27
+        internal static ConfigEntry<int> LaserResearchFromTurn;  // v0.27
+        internal static ConfigEntry<string> LaserTech;           // v0.27
+        internal static bool LasersActive;                       // v0.27: EnableLasers and every laser patch installed
         internal static ConfigEntry<bool> SmartDefense;
         internal static ConfigEntry<bool> DirectorEnabled;
         internal static ConfigEntry<int> WarFromTurn;
@@ -846,10 +850,16 @@ namespace InterplanetaryAI
             }
             if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
             if (migrated.Value == "0.25") migrated.Value = "0.26"; // v0.26: new settings only, nothing moves
+            if (migrated.Value == "0.26") migrated.Value = "0.27"; // v0.27: new settings only, nothing moves
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
 
+            LasersOnly = Config.Bind("Lasers", "LasersOnly", false,
+                "v0.27 TEST SWITCH: with EnableLasers on and the laser patches installed, the Smarter AI buys no weapon but lasers (no railguns, missiles, coilcannons or superweapons). For a throwaway match that exercises only the laser path.");
+            LaserResearchFromTurn = Config.Bind("Lasers", "LaserResearchFromTurn", 12,
+                "v0.27: with lasers on, the laser technology (LaserTech) moves to the front of the research plan from this turn. The plans have it near their end. -1 = leave the plan alone.");
+            LaserTech = Config.Bind("Lasers", "LaserTech", "tec_GammaRayLasers", "v0.27: the technology that unlocks the Laser building.");
             DecisionLog = Config.Bind("Logging", "DecisionLog", true,
                 "Write one JSON line per AI decision to BepInEx/InterplanetaryAI/decisions-<start time>.jsonl.");
 
@@ -892,12 +902,13 @@ namespace InterplanetaryAI
             bool everyLevelSmart = SmartLevelSet.Contains(0) && SmartLevelSet.Contains(1) && SmartLevelSet.Contains(2) && SmartLevelSet.Contains(3);
             if (EnableLasers.Value && !everyLevelSmart) Log.LogWarning("Lasers stay off: SmartLevels does not cover every level, and the laser patches would change the original AIs.");
             int laserPatches = EnableLasers.Value && everyLevelSmart ? LaserPatches.Install(new Harmony(GUID + ".lasers")) : 0;
+            LasersActive = laserPatches == LaserPatches.PatchCount;
             int guards = TurnGuard.Install(m_harmony); // v0.17
             int aimWatch = AimWatch.Install(m_harmony); // v0.18
             Log.LogInfo(NAME + " " + VERSION + " loaded; " + patched + " of 19 hooks patched; turn guard " + guards + " of 9; aim watch " + aimWatch + " of 1. Director " + (DirectorEnabled.Value ? "on" : "off")
                 + ", war from turn " + WarFromTurn.Value + ". Accuracy by level: " + AccuracyByLevel.Value
                 + "; research plan " + ResearchPlanIds.Count + " techs; superweapons " + Superweapons.Value
-                + "; lasers " + (EnableLasers.Value ? laserPatches + " of 5 patches" : "off"));
+                + "; lasers " + (EnableLasers.Value ? laserPatches + " of " + LaserPatches.PatchCount + " patches" + (LasersOnly.Value ? ", LASERS ONLY" : "") : "off"));
         }
 
         private int TryPatch(Type type, string method, string prefix, string postfix, Type patchClass = null, Type[] args = null)

@@ -236,6 +236,10 @@ def evaluate(rows, human="jogi", only=None):
         gate(res, i12, "UNTESTED", "no war director record with the intel budget fields")
     else:
         gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
+    lf = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
+    if lf:
+        gate(res, "INFO lasers", "INFO", "%d AI-turns with lasers (first T%s), most %d at once, %d aimed, %d fired" % (
+            len(lf), min(r.get("t", 0) for r in lf), max(r.get("lasers", 0) for r in lf), sum(r.get("aimed", 0) for r in lf), sum(r.get("fired", 0) for r in lf)))
     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
     if pf:
         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
