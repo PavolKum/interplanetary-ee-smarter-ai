@@ -262,10 +262,12 @@ namespace InterplanetaryAI.Brain
 
         // Terra v0.27 #8: an intel building whose placement was abandoned was refunded by the game; the bid gets its
         // energy back too and the purchase leaves this turn's batch (a batch left empty gets no verdict).
-        public static void Refund(IntelBidState s, int turn, float energy)
+        // Terra v0.27.1 #1: inBatch = this array joined the bid batch (a native-minimum purchase did not; its refund
+        // must not take another purchase out of the batch).
+        public static void Refund(IntelBidState s, int turn, float energy, bool inBatch = true)
         {
             s.SpentEnergy = Math.Max(0f, s.SpentEnergy - Math.Max(0f, energy));
-            if (s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;
+            if (inBatch && s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;
         }
 
         // v0.26: blind at war with weapons to aim. Sight is then worth the whole offense.

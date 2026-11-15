@@ -142,6 +142,7 @@ namespace InterplanetaryAI
             public int TargetCandidates;
             public bool WarBlind;                   // v0.26: at war, aimed weapons, no strike candidate
             public int Lasers;                      // v0.27.1: own laser buildings, built or under construction
+            public int IntelBidArrays;              // v0.27.2: arrays queued this turn as part of the bid batch
             public int ForwardDefenseNeed;
             public int RepairHeld;                 // energy repairs left for the defense reserve this turn
             public int ReserveWanted;              // defense reserve asked for before the recovery cap
@@ -833,14 +834,19 @@ namespace InterplanetaryAI
             {
                 int energyBefore = core.Resources.Energy;
                 // Lidar first: +4 intel for 50 E (an array is 8 intel for 200 E; council N9).
-                bool bought = TryIntelUpgrade(construction, core, d);
+                bool boughtUpgrade = TryIntelUpgrade(construction, core, d);
+                bool bought = boughtUpgrade;
                 if (!bought && d.IntelBuildings + d.IntelThisTurn < IntelBudget.BuildingCap(d.WarBlind, Plugin.MaxIntelBuildings.Value, Plugin.MaxIntelBuildingsWar.Value) && d.SlotsLeft > 0
                     && IntelBudget.BudgetRoom(memory.Intel, Plugin.IntelBudgetShare.Value, 200f))
                     bought = TryIntelBuilding(construction, core, d);
                 if (bought)
                 {
                     int spent = energyBefore - core.Resources.Energy;
-                    if (bidAllowed > 0) IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies, d.TargetCandidates);
+                    if (bidAllowed > 0)
+                    {
+                        IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies, d.TargetCandidates);
+                        if (!boughtUpgrade) d.IntelBidArrays++; // Terra v0.27.1 #1: this array may be refunded out of the batch
+                    }
                     else IntelBudget.RecordSpend(memory.Intel, spent);
                     return true;
                 }
@@ -1398,6 +1404,8 @@ namespace InterplanetaryAI
                 // v0.27: lasers only while the laser patches are installed (v0.26 and earlier offered them on the switch
                 // alone, also when the patches had refused to install); the LasersOnly test switch drops every other type.
                 if (!LaserPolicy.WeaponTypeAllowed(type, Plugin.LasersActive, Plugin.LasersOnly.Value)) continue;
+                // d.Blind (no strike candidate on the committed target) is a conservative stand-in for "a laser could aim":
+                // a laser searches every visible intact building of its own assigned enemy (Terra v0.27.1 #7).
                 if (LaserPolicy.BuyBlocked(type, d.Blind)) // Terra v0.27 #3
                 {
                     d.GuidedRefused++;
@@ -3441,7 +3449,10 @@ namespace InterplanetaryAI
             {
                 d.IntelThisTurn = Math.Max(0, d.IntelThisTurn - 1);
                 // Terra v0.27 #8: the refunded array no longer counts as intel spend or as part of the open batch.
-                IntelBudget.Refund(MemoryOf(core.PlayerData.PlayerID).Intel, GameManager.CurrentTurn, Value(data.build_cost_energy));
+                // Terra v0.27.1 #1: out of the batch only if a bid array is still open this turn (not a native-minimum one).
+                bool inBatch = d.IntelBidArrays > 0;
+                if (inBatch) d.IntelBidArrays--;
+                IntelBudget.Refund(MemoryOf(core.PlayerData.PlayerID).Intel, GameManager.CurrentTurn, Value(data.build_cost_energy), inBatch);
             }
         }
 

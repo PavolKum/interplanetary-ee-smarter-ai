@@ -512,6 +512,8 @@ namespace InterplanetaryAI
                 // (research progress is kept per technology).
                 bool preempt = urgent.Count > 0 && tech.IsTechQueued && !tech.GetTechnologyIsInQueue(urgent[0])
                     && s_preempted.Add(pid + ":" + urgent[0]);
+                // Terra v0.27.1 #3: a preemption that queues nothing is given back, so it can be tried again.
+                string preemptKey = preempt ? pid + ":" + urgent[0] : null;
                 // v0.16 item 2 (council N1): native research fills an empty queue at the end of this BeginTurn, and v0.15 then
                 // left any non-empty queue alone. Match 16 researched five off-plan techs at T23-T27 that way (MassBio,
                 // Optics, Uranium Alloys, Induction Coils, MagRad), so Plasma came at T28 and the Ion prior never executed.
@@ -560,7 +562,11 @@ namespace InterplanetaryAI
                     string next = ResearchPlan.NextTarget(plan, id => SafeCompleted(tech, id, pid), id => tech.GetTechnologyIsInQueue(id) || s_refused.Contains(pid + ":" + id));
                     if (next == null)
                     {
-                        if (preempt && added == 0) tech.SetTechnologyQueue(before.ToArray());
+                        if (preempt && added == 0)
+                        {
+                            tech.SetTechnologyQueue(before.ToArray());
+                            if (preemptKey != null) s_preempted.Remove(preemptKey);
+                        }
                         return;
                     }
                     bool queued = false;
@@ -577,14 +583,18 @@ namespace InterplanetaryAI
                         if (!s_ownedQueue.TryGetValue(pid, out owned)) { owned = new HashSet<string>(); s_ownedQueue[pid] = owned; }
                         foreach (string q in after) owned.Add(q); // v0.16 item 2: what the plan queued (prerequisites included)
                         Plugin.WriteDecision(new Json().Str("e", "research").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
-                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", urgent.Contains(next))
+                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", urgent.Contains(next) && next != laserTech).Bool("laser", next == laserTech)
                             .Bool("preempted", preempt).ToString());
                         added++;
                         before = after;
                         continue;
                     }
                     tech.SetTechnologyQueue(before.ToArray());
-                    if (preempt && added == 0) return; // the old queue is back; try the plan at the next boundary
+                    if (preempt && added == 0) // the old queue is back; try the plan at the next boundary
+                    {
+                        if (preemptKey != null) s_preempted.Remove(preemptKey);
+                        return;
+                    }
                     if (added > 0) return;             // keep what was queued; the rest at the next boundary
                     s_refused.Add(pid + ":" + next);
                     Plugin.Log.LogWarning("Research plan: " + next + " could not be queued for " + core.PlayerData.UserNickName + "; skipping it.");

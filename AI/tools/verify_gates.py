@@ -243,17 +243,21 @@ def evaluate(rows, human="jogi", only=None):
         return arrays > 0 or any("IntelYield" in k for k in q)
 
     wb = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and war_blind(r)]
-    incomplete = [r for r in wb if any(k not in r for k in ("queued", "intelSpent", "intelCredited"))]
+    # Terra v0.27.1 #4: a director record that cannot be classified (no warBlind and not all of war / blind /
+    # aimedWeapons) makes the gate UNTESTED, as does a blind war record without the budget fields.
+    incomplete = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and "warBlind" not in r
+                  and any(k not in r for k in ("war", "blind", "aimedWeapons"))]
+    incomplete += [r for r in wb if any(k not in r for k in ("queued", "intelSpent", "intelCredited"))]
     idle = [r for r in wb if r not in incomplete and not intel_bought(r) and r["intelSpent"] < min_use * share * r["intelCredited"]]
     idle_detail = "%d of %d blind war AI-turns (limit %d; matches 33-34 had 9 of 18, 6 of 10) %s" % (
         len(idle), len(wb), BLIND_IDLE_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:10])
     i12 = "I12 blind at war and no intel bought"
     if not [r for r in inits if build_version(r.get("build")) >= (0, 26)]:
         gate(res, i12, "UNTESTED", "before v0.26 (this log: %s)" % idle_detail)
+    elif incomplete:
+        gate(res, i12, "UNTESTED", "%d director records lack the fields the gate needs" % len(incomplete))
     elif not wb:
         gate(res, i12, "UNTESTED", "no blind war AI-turn in this match")
-    elif incomplete:
-        gate(res, i12, "UNTESTED", "%d blind war records lack queued / intelSpent / intelCredited" % len(incomplete))
     else:
         gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
     # v0.27.1 (Terra v0.27 #4, #6): the laser funnel. selected = put up for firing; paid = the game took the energy.
@@ -262,7 +266,7 @@ def evaluate(rows, human="jogi", only=None):
     lonly = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("lasersOnly")]
     if lf or lp or lonly:
         paid = [r for r in lp if r.get("paid")]
-        detail = "most lasers owned %d; %d AI-turns with a laser at firing time (first T%s); aimed %d, selected %d, paid %d (%d energy), refused %d" % (
+        detail = "most lasers owned %d; %d AI-turns with a laser at firing time (first T%s); aimed %d, selected %d, paid %d (%d energy), first phase refused %d" % (
             max([r.get("lasers", 0) for r in rows if r.get("e") == "director" and r.get("ai") in ais] or [0]), len(lf),
             min(r.get("t", 0) for r in lf) if lf else "-", sum(r.get("aimed", 0) for r in lf), sum(r.get("selected", r.get("fired", 0)) for r in lf),
             len(paid), sum(r.get("energyPaid", 0) for r in paid), len(lp) - len(paid))
@@ -547,6 +551,8 @@ def selftest():
     checks.append(("I12 is UNTESTED with no blind war turn", status([v26init, base[1]] + tail, i12) == "UNTESTED"))
     nofield = {k: v for k, v in wbt(24, {}, 1000).items() if k != "intelSpent"}
     checks.append(("I12 is UNTESTED when a blind war record lacks a field", status([v26init, nofield] + tail, i12) == "UNTESTED"))
+    unclass = {k: v for k, v in base[1].items() if k != "aimedWeapons"}
+    checks.append(("I12 is UNTESTED when a director record cannot be classified", status([v26init] + three[:2] + [dict(unclass, t=30)] + tail, i12) == "UNTESTED"))
     checks.append(("an abandoned array is no purchase for I12", status([v26init] + three[:2] + [wbt(28, {"intel:bui_TelescopeArray": 1, "abandoned:bui_TelescopeArray": 1}, 1000)] + tail, i12) == "FAIL"))
     checks.append(("the logged warBlind flag decides I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), warBlind=False)] + tail, i12) == "PASS"))
     checks.append(("a start-of-turn warBlind counts although aimedWeapons reads 0", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), warBlind=True, aimedWeapons=0)] + tail, i12) == "FAIL"))

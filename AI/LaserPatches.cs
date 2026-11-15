@@ -81,6 +81,7 @@ namespace InterplanetaryAI
             catch (Exception e)
             {
                 ReportOnce("laser-reserve", e);
+                return int.MaxValue / 2; // Terra v0.27.1 #6: a failed count keeps the whole reservation (nothing is released)
             }
             return sum;
         }

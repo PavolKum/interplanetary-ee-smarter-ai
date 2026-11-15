@@ -1606,6 +1606,11 @@ namespace InterplanetaryAI.Tests
             IntelBudget.Record(rf2, 25, 200f, 0, 1, 0);
             IntelBudget.Refund(rf2, 26, 200f);
             Check(rf2.BatchBought == 1, "a refund on a later turn leaves the earlier batch's count");
+            IntelBidState rf3 = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(rf3, 25, 50f, 0, 1, 0);
+            IntelBudget.RecordSpend(rf3, 200f);
+            IntelBudget.Refund(rf3, 25, 200f, false);
+            Check(rf3.BatchBought == 1 && rf3.SpentEnergy == 50f, "a refunded native-minimum array leaves the bid batch alone");
             // v0.27: lasers.
             Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, false) && !LaserPolicy.WeaponTypeAllowed("type_Laser", false, false), "a laser only while the laser patches are installed");
             Check(!LaserPolicy.WeaponTypeAllowed("type_EMPLaser", false, true) && !LaserPolicy.WeaponTypeAllowed("type_SolarLaser", false, false), "EMP and solar lasers are lasers too");

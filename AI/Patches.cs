@@ -771,6 +771,7 @@ namespace InterplanetaryAI
                     WeaponGameplayData data = weapon.TargetableWeapon != null ? weapon.TargetableWeapon.Weapon : null;
                     // v0.12: live weapons only (the targetable list keeps destroyed weapons: v0.11.1 logged 53-54 to the end).
                     if (data == null || !registered.Contains(data) || !IsOperational(core.PlayerData, data)) continue;
+                    if (weapon is AILaserTrajectoryWeapon) continue; // Terra v0.27.1 #2: lasers are outside the volley's reach and yield history
                     powered++;
                     string targetName = weapon.TargetEnemy != null && weapon.TargetEnemy.Player != null ? weapon.TargetEnemy.Player.UserNickName : "?";
                     Increment(assignedByTarget, targetName);
