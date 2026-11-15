@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.25.0";
+        public const string VERSION = "0.26.0";
 
         internal static ManualLogSource Log;
 
@@ -315,6 +315,8 @@ namespace InterplanetaryAI
         internal static ConfigEntry<int> IntelBidFromTurn;
         internal static ConfigEntry<int> IntelBatch;
         internal static ConfigEntry<int> IntelEvalTurns;
+        internal static ConfigEntry<int> IntelWarEvalTurns;      // v0.26
+        internal static ConfigEntry<int> MaxIntelBuildingsWar;   // v0.26
         internal static ConfigEntry<int> IntelFailedBatchesStop;
         internal static ConfigEntry<int> IntelProbeMax;
         internal static ConfigEntry<float> PrecisionMinGuided;
@@ -733,6 +735,10 @@ namespace InterplanetaryAI
                 "v0.16 item 5: intel bought to find enemy cities waits until this turn, timed to the strike window (a T8 sighting is worthless once the city goes dark).");
             IntelBatch = Config.Bind("Director", "IntelBatch", 8, "v0.16.1: most intel buildings or Lidar upgrades in one batch; the batch is sized to the remaining budget (budget room / 200 E).");
             IntelEvalTurns = Config.Bind("Director", "IntelEvalTurns", 2, "v0.16 item 5: turns after a batch before its visibility result is judged.");
+            IntelWarEvalTurns = Config.Bind("Director", "IntelWarEvalTurns", 1,
+                "v0.26: turns an intel batch waits for its verdict while the AI is at war with aimed weapons and no strike candidate (IntelEvalTurns otherwise). Match 34 was blind on 10 of 14 war turns and bought intel on every second one. 0 = always IntelEvalTurns.");
+            MaxIntelBuildingsWar = Config.Bind("Director", "MaxIntelBuildingsWar", 36,
+                "v0.26: cap on intel buildings while at war with aimed weapons and no strike candidate (MaxIntelBuildings otherwise). The intel budget share still bounds the spend.");
             IntelFailedBatchesStop = Config.Bind("Director", "IntelFailedBatchesStop", 2,
                 "v0.16 item 5: after this many batches in a row that showed no new enemy city or readable enemy, intel stops (stop-loss) except bounded probes.");
             IntelProbeMax = Config.Bind("Director", "IntelProbeMax", 2, "v0.16 item 5: single intel buildings allowed after the stop-loss (probes).");
@@ -839,6 +845,7 @@ namespace InterplanetaryAI
                 migrated.Value = "0.24";
             }
             if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
+            if (migrated.Value == "0.25") migrated.Value = "0.26"; // v0.26: new settings only, nothing moves
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");

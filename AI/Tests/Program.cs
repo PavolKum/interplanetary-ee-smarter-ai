@@ -1562,6 +1562,38 @@ namespace InterplanetaryAI.Tests
             IntelBidState st3 = new IntelBidState { CreditedEnergy = 270000f, SpentEnergy = 5000f, FailedBatches = 3, BatchBought = 8, BatchTurn = 25 };
             IntelBudget.Evaluate(st3, 27, 0, 1, 2, 2, 0.1f, 0.5f);
             Check(st3.Stopped, "four failed pushes stop even under half the budget");
+            // v0.26 (match 34): strike candidates count, and the bid does not stop on failures alone while blind at war.
+            IntelBidState c1 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, FailedBatches = 0, BatchBought = 8, BatchTurn = 25 };
+            IntelBudget.Evaluate(c1, 27, 0, 1, 2, 2, 0.1f, 0.5f, 17, false);
+            Check(c1.LastVerdict == "success" && c1.FailedBatches == 0, "m34 T27: 17 target candidates regained is a success");
+            IntelBidState c2 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, BatchBought = 8, BatchTurn = 25, BatchCandidatesBefore = 17 };
+            IntelBudget.Evaluate(c2, 27, 0, 1, 2, 2, 0.1f, 0.5f, 17, false);
+            Check(c2.LastVerdict == "failed", "the same number of candidates is no success");
+            IntelBidState c3 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, BatchBought = 8, BatchTurn = 25 };
+            IntelBudget.Evaluate(c3, 27, 0, 1, 2, 2, 0.1f, 0.5f);
+            Check(c3.LastVerdict == "failed", "candidates not given: judged on cities and readable enemies only");
+            IntelBidState w1 = new IntelBidState { CreditedEnergy = 322000f, SpentEnergy = 5650f, FailedBatches = 3, BatchBought = 8, BatchTurn = 29 };
+            IntelBudget.Evaluate(w1, 31, 0, 1, 2, 2, 0.1f, 0.5f, 0, true);
+            Check(!w1.Stopped && w1.FailedBatches == 4, "m34 T31 blind at war: four failures on 18% of the budget do not stop the bid");
+            IntelBidState w2 = new IntelBidState { CreditedEnergy = 322000f, SpentEnergy = 17000f, FailedBatches = 1, BatchBought = 8, BatchTurn = 29 };
+            IntelBudget.Evaluate(w2, 31, 0, 1, 2, 2, 0.1f, 0.5f, 0, true);
+            Check(w2.Stopped, "blind at war: the stop-loss still trips once half the budget is spent");
+            Check(IntelBudget.WarBlind(true, true, 45) && !IntelBudget.WarBlind(false, true, 45) && !IntelBudget.WarBlind(true, false, 45), "war-blind needs war and blindness");
+            Check(!IntelBudget.WarBlind(true, true, 0), "war-blind needs a weapon to aim");
+            Check(IntelBudget.EvalTurns(true, 2, 1) == 1 && IntelBudget.EvalTurns(false, 2, 1) == 2, "a war-blind batch is judged after one turn");
+            Check(IntelBudget.EvalTurns(true, 2, 0) == 2, "war eval turns 0 = no change");
+            Check(IntelBudget.BuildingCap(true, 21, 36) == 36 && IntelBudget.BuildingCap(false, 21, 36) == 21, "the higher intel cap only while war-blind");
+            IntelBidState w3 = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(w3, 23, 400f, 0, 1, 0);
+            IntelBudget.Evaluate(w3, 24, 0, 1, IntelBudget.EvalTurns(true, 2, 1), 2, 0.1f, 0.5f, 0, true);
+            Check(IntelBudget.Allowed(w3, 24, true, 14, 0.1f, 50f, 8, IntelBudget.EvalTurns(true, 2, 1), 2, 200f) == 8, "war-blind: a new batch the turn after the last");
+            IntelBidState w4 = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(w4, 23, 400f, 0, 1, 0);
+            IntelBudget.Evaluate(w4, 24, 0, 1, 2, 2, 0.1f, 0.5f, 0, false);
+            Check(IntelBudget.Allowed(w4, 24, true, 14, 0.1f, 50f, 8, 2, 2, 200f) == 0, "not war-blind: still a two-turn wait");
+            IntelBidState w5 = new IntelBidState { CreditedEnergy = 200000f };
+            IntelBudget.Record(w5, 25, 1600f, 0, 1, 3);
+            Check(w5.BatchCandidatesBefore == 3, "a batch records the candidates it started with");
 
             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");

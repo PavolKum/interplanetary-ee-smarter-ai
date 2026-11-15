@@ -23,6 +23,9 @@ LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
 GLUT_MIN = 5000     # v0.25 I11: smallest bank that counts
 GLUT_RATIO = 2.0    # v0.25 I11: bank against the turn's energy
 GLUT_LIMIT = 4      # v0.25 I11: most such AI-turns through T26 in a match
+BLIND_IDLE_LIMIT = 2      # v0.26 I12: most blind war AI-turns with no intel bought while the budget is under half used
+INTEL_BUDGET_SHARE = 0.1  # v0.26 I12: Director.IntelBudgetShare default
+INTEL_STOP_MIN_USE = 0.5  # v0.26 I12: Director.IntelStopMinBudgetUse default
 IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
 IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
 EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
@@ -218,6 +221,21 @@ def evaluate(rows, human="jogi", only=None):
     spend = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("t", 99) <= 26
              and r.get("materialStart", 0) >= GLUT_MIN and r.get("materialStart", 0) >= GLUT_RATIO * max(1, r.get("energyStart", 0))]
     gate(res, "INFO deep glut on the director's own budget", "INFO", "%d AI-turns through T26 (after the reserve and repairs)" % len(spend))
+    # v0.26 (I12): blind at war with aimed weapons, no intel queued that turn, intel budget under half used. Match 34
+    # (v0.25.0) had 6 such AI-turns of 10 blind war turns (match 33: 9 of 18); 21.8k energy went into volleys at no target.
+    wb = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and r.get("blind") and r.get("aimedWeapons", 0) > 0]
+    idle = [r for r in wb if not any(k.startswith("intel:") or "IntelYield" in k for k in (r.get("queued") or {}))
+            and r.get("intelSpent", 0) < INTEL_STOP_MIN_USE * INTEL_BUDGET_SHARE * r.get("intelCredited", 0)]
+    idle_detail = "%d of %d blind war AI-turns (limit %d; matches 33-34 had 9 of 18, 6 of 10) %s" % (
+        len(idle), len(wb), BLIND_IDLE_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:10])
+    wars = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and "intelCredited" in r]
+    i12 = "I12 blind at war and no intel bought"
+    if not [r for r in inits if build_version(r.get("build")) >= (0, 26)]:
+        gate(res, i12, "UNTESTED", "before v0.26 (this log: %s)" % idle_detail)
+    elif not wars:
+        gate(res, i12, "UNTESTED", "no war director record with the intel budget fields")
+    else:
+        gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
     if pf:
         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
@@ -482,6 +500,20 @@ def selftest():
     checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + end + [base[2], base[3]], i11) == "UNTESTED"))
     checks.append(("I11 is UNTESTED when the economy records stop before T26", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "UNTESTED"))
     checks.append(("I11 is UNTESTED with no economy records", status([v25init, base[1], base[2], base[3]], i11) == "UNTESTED"))
+    i12 = "I12 blind at war and no intel bought"
+    v26init = dict(base[0], build="0.26.0+abc")
+    wbt = lambda t, queued, spent: dict(base[1], t=t, blind=True, queued=queued, intelSpent=spent, intelCredited=100000)
+    three = [wbt(24, {}, 1000), wbt(26, {"weapon:bui_Railgun": 2}, 1000), wbt(28, {}, 1000)]
+    tail = [base[2], base[3]]
+    checks.append(("3 blind war turns without intel FAIL I12", status([v26init] + three + tail, i12) == "FAIL"))
+    checks.append(("2 blind war turns without intel PASS I12", status([v26init] + three[:2] + tail, i12) == "PASS"))
+    checks.append(("a turn that queued an array does not count for I12", status([v26init] + three[:2] + [wbt(28, {"intel:bui_TelescopeArray": 1}, 1000)] + tail, i12) == "PASS"))
+    checks.append(("a turn that queued an intel upgrade does not count for I12", status([v26init] + three[:2] + [wbt(28, {"upgrade:upg_RadiotelescopeIntelYield1": 3}, 1000)] + tail, i12) == "PASS"))
+    checks.append(("a turn with half the intel budget used does not count for I12", status([v26init] + three[:2] + [wbt(28, {}, 5000)] + tail, i12) == "PASS"))
+    checks.append(("a sighted war turn does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), blind=False)] + tail, i12) == "PASS"))
+    checks.append(("a blind turn with no aimed weapon does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), aimedWeapons=0)] + tail, i12) == "PASS"))
+    checks.append(("I12 is UNTESTED before v0.26", status([v25init] + three + tail, i12) == "UNTESTED"))
+    checks.append(("I12 is UNTESTED without the intel budget fields", status([v26init, base[1]] + tail, i12) == "UNTESTED"))
     i10 = "I10 idle energy while material-bound"
     v24init = dict(base[0], build="0.24.0+abc")
     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

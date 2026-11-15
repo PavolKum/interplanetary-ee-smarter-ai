@@ -33,3 +33,10 @@ energy-bound-always	Brain/Director.cs	return lastEnergyLeft <= maxLeftShare * la
 power-first-room-ignores-spent	Brain/Director.cs	return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));	return Math.Max(0, (int)(share * turnStartEnergy));	800 of it spent
 rare-balance-off	Brain/Tempo.cs	return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;	return true;	second copy
 power-first-wanted-always	Brain/Director.cs	return energyIncome < maxEnergyPerMaterial * materialIncome;	return true;	stops at 2.5
+intel-candidates-ignored	Brain/Tempo.cs	|| (candidates >= 0 && candidates > s.BatchCandidatesBefore);	;	17 target candidates
+intel-warblind-stops	Brain/Tempo.cs	(spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop))	(spentEnough || s.FailedBatches >= 2 * failedBatchesStop)	do not stop the bid
+intel-warblind-never-stops	Brain/Tempo.cs	(spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop))	(!warBlind && (spentEnough || s.FailedBatches >= 2 * failedBatchesStop))	still trips
+intel-warblind-no-weapon	Brain/Tempo.cs	return war && blind && aimedWeapons > 0;	return war && blind;	needs a weapon
+intel-war-evalturns-off	Brain/Tempo.cs	return warBlind && warEvalTurns > 0 ? Math.Min(evalTurns, warEvalTurns) : evalTurns;	return evalTurns;	judged after one turn
+intel-war-cap-always	Brain/Tempo.cs	return warBlind ? Math.Max(cap, warCap) : cap;	return Math.Max(cap, warCap);	higher intel cap
+intel-candidates-not-recorded	Brain/Tempo.cs	                s.BatchCandidatesBefore = candidates;		records the candidates

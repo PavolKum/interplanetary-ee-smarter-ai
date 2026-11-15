@@ -140,6 +140,7 @@ namespace InterplanetaryAI
             public int WarTurn;
             public bool Blind;                     // no strike candidate visible now on the committed target (Sol v0.16 F6)
             public int TargetCandidates;
+            public bool WarBlind;                   // v0.26: at war, aimed weapons, no strike candidate
             public int ForwardDefenseNeed;
             public int RepairHeld;                 // energy repairs left for the defense reserve this turn
             public int ReserveWanted;              // defense reserve asked for before the recovery cap
@@ -599,12 +600,14 @@ namespace InterplanetaryAI
                 ReportOnce("target-candidates", e);
             }
             // v0.16 item 5: credit this turn's energy to the intel budget once, then judge an open batch on what we see now.
+            d.WarBlind = IntelBudget.WarBlind(d.War, d.Blind, d.AimedWeapons); // v0.26
             if (memory.CreditedTurn != turn)
             {
                 memory.Intel.CreditedEnergy += Math.Max(0, me.ResourceHandler.EnergyProductionPerTurn);
                 memory.CreditedTurn = turn;
-                IntelBudget.Evaluate(memory.Intel, turn, d.VisibleEnemyCities, d.BlindEnemies, Plugin.IntelEvalTurns.Value, Plugin.IntelFailedBatchesStop.Value,
-                    Plugin.IntelBudgetShare.Value, Plugin.IntelStopMinBudgetUse.Value);
+                IntelBudget.Evaluate(memory.Intel, turn, d.VisibleEnemyCities, d.BlindEnemies,
+                    IntelBudget.EvalTurns(d.WarBlind, Plugin.IntelEvalTurns.Value, Plugin.IntelWarEvalTurns.Value), Plugin.IntelFailedBatchesStop.Value,
+                    Plugin.IntelBudgetShare.Value, Plugin.IntelStopMinBudgetUse.Value, d.TargetCandidates, d.WarBlind);
             }
             // v0.13: weapons are chosen against the enemy the strategy committed to this turn (v0.12.1: the director chose
             // against the other AI's defenses while every strike went at the human).
@@ -813,7 +816,7 @@ namespace InterplanetaryAI
             MatchMemory memory = MemoryOf(core.PlayerData.PlayerID);
             bool wantVision = d.Blind || d.BlindEnemies > 0;
             int bidAllowed = IntelBudget.Allowed(memory.Intel, d.Turn, wantVision, Plugin.IntelBidFromTurn.Value, Plugin.IntelBudgetShare.Value, 50f, // cheapest candidate; arrays re-checked at 200
-                Plugin.IntelBatch.Value, Plugin.IntelEvalTurns.Value, Plugin.IntelProbeMax.Value, 200f);
+                Plugin.IntelBatch.Value, IntelBudget.EvalTurns(d.WarBlind, Plugin.IntelEvalTurns.Value, Plugin.IntelWarEvalTurns.Value), Plugin.IntelProbeMax.Value, 200f);
             if (d.Steps <= 1) d.IntelAllowed = bidAllowed;
             d.IntelPolicy = memory.Intel.Stopped ? "stop-loss" : bidAllowed > 0 ? "bid" : wantVision ? "wait" : "seeing";
             // v0.16 (Sol v0.16 F5): native minimum gets priority but stays inside the budget share; its spend never opens or
@@ -827,13 +830,13 @@ namespace InterplanetaryAI
                 int energyBefore = core.Resources.Energy;
                 // Lidar first: +4 intel for 50 E (an array is 8 intel for 200 E; council N9).
                 bool bought = TryIntelUpgrade(construction, core, d);
-                if (!bought && d.IntelBuildings + d.IntelThisTurn < Plugin.MaxIntelBuildings.Value && d.SlotsLeft > 0
+                if (!bought && d.IntelBuildings + d.IntelThisTurn < IntelBudget.BuildingCap(d.WarBlind, Plugin.MaxIntelBuildings.Value, Plugin.MaxIntelBuildingsWar.Value) && d.SlotsLeft > 0
                     && IntelBudget.BudgetRoom(memory.Intel, Plugin.IntelBudgetShare.Value, 200f))
                     bought = TryIntelBuilding(construction, core, d);
                 if (bought)
                 {
                     int spent = energyBefore - core.Resources.Energy;
-                    if (bidAllowed > 0) IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies);
+                    if (bidAllowed > 0) IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies, d.TargetCandidates);
                     else IntelBudget.RecordSpend(memory.Intel, spent);
                     return true;
                 }
@@ -3491,7 +3494,7 @@ namespace InterplanetaryAI
                 .Int("intelProbes", MemoryOf(core.PlayerData.PlayerID).Intel.Probes).Int("intelLidar", d.IntelLidar)
                 .Int("intelUpgradesQueued", d.IntelUpgradesThisTurn).Int("intelBatchTurn", MemoryOf(core.PlayerData.PlayerID).Intel.BatchTurn)
                 .Int("intelBatchBought", MemoryOf(core.PlayerData.PlayerID).Intel.BatchBought)
-                .Bool("blind", d.Blind).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
+                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
                 .Int("repairHeld", d.RepairHeld).Int("reserveWanted", d.ReserveWanted)
                 .Int("reserveShortfall", Math.Max(0, d.ReserveWanted - d.DefenseReserve)).Int("defenseUpgrades", d.DefenseUpgradesThisTurn)
                 .Str("keyTechs", KeyTechs(core.PlayerData)).Str("upgradedDefenses", UpgradedDefenses(core.PlayerData))

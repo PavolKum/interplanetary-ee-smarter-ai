@@ -112,6 +112,7 @@ namespace InterplanetaryAI.Brain
         public int LastProbeTurn = -1000;
         public string LastVerdict = "";
         public int BatchSize;            // v0.16.1: this batch's size (budget-scaled)
+        public int BatchCandidatesBefore; // v0.26: strike candidates (visible cities, plants, weapons) when the batch started
     }
 
     // v0.16.1 (match 17: 86 Offshore Mines in one turn at T22 and Rare Material x3 drained ~50k a turn; the planet went
@@ -145,11 +146,16 @@ namespace InterplanetaryAI.Brain
         // are unreadable. A success clears the failure run (and a stop-loss: a probe found something).
         // v0.16.1 (match 17: the stop-loss tripped after 1,000 E of a ~27,000 E budget): the stop needs both the failure run
         // and at least stopMinUse of the budget spent. budgetShare 0 = no spend condition (v0.16 behaviour).
+        // v0.26 (match 34: a batch that brought back 17 strike candidates was judged failed, and the bid stopped at T31
+        // with 5,650 of 35,600 E spent while 45 weapons had no target): more strike candidates than at the batch's start
+        // is a success too (candidates < 0 = not given). warBlind (at war, aimed weapons, nothing to strike): the stop-loss
+        // needs the spend; the failure run alone never stops it. The budget share still bounds what is spent.
         public static void Evaluate(IntelBidState s, int turn, int visibleCities, int blindEnemies, int evalTurns, int failedBatchesStop,
-            float budgetShare = 0f, float stopMinUse = 0f)
+            float budgetShare = 0f, float stopMinUse = 0f, int candidates = -1, bool warBlind = false)
         {
             if (s.BatchBought <= 0 || turn < s.BatchTurn + Math.Max(1, evalTurns)) return;
-            bool success = visibleCities > s.BatchVisibleBefore || blindEnemies < s.BatchBlindBefore;
+            bool success = visibleCities > s.BatchVisibleBefore || blindEnemies < s.BatchBlindBefore
+                || (candidates >= 0 && candidates > s.BatchCandidatesBefore);
             if (success)
             {
                 s.FailedBatches = 0;
@@ -161,7 +167,7 @@ namespace InterplanetaryAI.Brain
                 s.FailedBatches++;
                 bool spentEnough = budgetShare <= 0f || s.SpentEnergy >= stopMinUse * budgetShare * s.CreditedEnergy;
                 // Terra v0.16.1 #3: twice the failure run stops regardless of spend, so the stop-loss is always reachable.
-                if (failedBatchesStop > 0 && s.FailedBatches >= failedBatchesStop && (spentEnough || s.FailedBatches >= 2 * failedBatchesStop))
+                if (failedBatchesStop > 0 && s.FailedBatches >= failedBatchesStop && (spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop)))
                     s.Stopped = true;
                 s.LastVerdict = s.Stopped ? "stop-loss" : "failed";
             }
@@ -208,7 +214,26 @@ namespace InterplanetaryAI.Brain
             s.SpentEnergy += Math.Max(0f, energy);
         }
 
-        public static void Record(IntelBidState s, int turn, float energy, int visibleCities, int blindEnemies)
+        // v0.26: blind at war with weapons to aim. Sight is then worth the whole offense.
+        public static bool WarBlind(bool war, bool blind, int aimedWeapons)
+        {
+            return war && blind && aimedWeapons > 0;
+        }
+
+        // v0.26: turns a batch waits for its verdict. While warBlind the shorter war value applies (intel shows the turn
+        // after it is bought; match 34 bought on T23, T25, T27, T29 and nothing in between). warEvalTurns <= 0 = no change.
+        public static int EvalTurns(bool warBlind, int evalTurns, int warEvalTurns)
+        {
+            return warBlind && warEvalTurns > 0 ? Math.Min(evalTurns, warEvalTurns) : evalTurns;
+        }
+
+        // v0.26: cap on intel buildings; the higher war cap applies only while warBlind.
+        public static int BuildingCap(bool warBlind, int cap, int warCap)
+        {
+            return warBlind ? Math.Max(cap, warCap) : cap;
+        }
+
+        public static void Record(IntelBidState s, int turn, float energy, int visibleCities, int blindEnemies, int candidates = 0)
         {
             s.SpentEnergy += Math.Max(0f, energy);
             if (s.BatchBought == 0 || s.BatchTurn != turn)
@@ -217,6 +242,7 @@ namespace InterplanetaryAI.Brain
                 s.BatchBought = 0;
                 s.BatchVisibleBefore = visibleCities;
                 s.BatchBlindBefore = blindEnemies;
+                s.BatchCandidatesBefore = candidates;
                 if (s.Stopped)
                 {
                     s.Probes++;
