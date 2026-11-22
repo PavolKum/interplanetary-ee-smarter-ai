@@ -27,6 +27,12 @@ namespace InterplanetaryAI
             public int HoldTurns;
             public int ReleasedEnergy;
             public int ReleasedMaterial;        // v0.19: for late free fire
+            public int Lasers;                  // v0.28: operational lasers at turn start
+            public int LaserFiring;             // v0.28: total firing energy of operational lasers
+            public bool LaserSuppressedOnCommit; // v0.28: committed target's shields stop regular lasers
+            public int LaserProbeBudget;        // v0.28: probe lasers allowed on this turn (latched at BeginTurn)
+            public int ReleasedLaserEnergy;     // v0.28: suppressed/idle laser upkeep released this turn (outside LateFreeFire)
+            public readonly HashSet<int> SuppressedLaserTargets = new HashSet<int>(); // v0.28: enemy player IDs shielded vs regular lasers
             public bool LatePulse;              // v0.20 (council S1): this turn's volley is a late pulse-wait volley (pulse clock kept)
             public float GuidedFiring, UnguidedFiring, ArtilleryProjectiles; // v0.16 item 4 (logged)
             public int FreeEnergy = -1, FiringCost;                          // v0.16.2 free fire (logged)
@@ -91,6 +97,31 @@ namespace InterplanetaryAI
             return LaserPolicy.MayFire(d != null, d != null && d.War);
         }
 
+        // v0.28: committed target's shields stop regular lasers (latched at StrategyPatches.BeginTurn; queried by DirectorPatches).
+        internal static bool IsLaserSuppressedOnCommit(int playerId)
+        {
+            State s;
+            return s_states.TryGetValue(playerId, out s) && s.Decision != null && s.LaserSuppressedOnCommit;
+        }
+
+        internal static HashSet<int> SuppressedLaserTargets(int playerId)
+        {
+            State s;
+            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.SuppressedLaserTargets : null;
+        }
+
+        internal static int LaserProbeBudget(int playerId)
+        {
+            State s;
+            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.LaserProbeBudget : 0;
+        }
+
+        internal static int ReleasedLaserEnergy(int playerId)
+        {
+            State s;
+            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.ReleasedLaserEnergy : 0;
+        }
+
         internal static bool HoldFire(int playerId)
         {
             StrategyDecision d = Latest(playerId);
@@ -112,6 +143,12 @@ namespace InterplanetaryAI
                 s.Decision = null;
                 s.ReleasedEnergy = 0;
                 s.ReleasedMaterial = 0;
+                s.Lasers = 0;
+                s.LaserFiring = 0;
+                s.LaserSuppressedOnCommit = false;
+                s.LaserProbeBudget = 0;
+                s.ReleasedLaserEnergy = 0;
+                s.SuppressedLaserTargets.Clear();
                 s.LatePulse = false;
             }
         }
@@ -168,6 +205,12 @@ namespace InterplanetaryAI
             state.Decision = null;
             state.ReleasedEnergy = 0;
             state.ReleasedMaterial = 0;
+            state.Lasers = 0;
+            state.LaserFiring = 0;
+            state.LaserSuppressedOnCommit = false;
+            state.LaserProbeBudget = 0;
+            state.ReleasedLaserEnergy = 0;
+            state.SuppressedLaserTargets.Clear();
             state.LatePulse = false;
             state.Reported = false;
             state.Aborted = false;
@@ -187,7 +230,7 @@ namespace InterplanetaryAI
                 Dictionary<string, float> salvo = new Dictionary<string, float>();
                 Dictionary<int, Dictionary<string, float>> perEnemy = new Dictionary<int, Dictionary<string, float>>();
                 foreach (EnemyView view in views) perEnemy[view.PlayerId] = new Dictionary<string, float>();
-                int weapons = 0;
+                int weapons = 0, lasers = 0, laserFiring = 0;
                 HashSet<int> unreachable = new HashSet<int>();
                 HashSet<string> guidedIds = new HashSet<string>(); // v0.15.1 (Sol v0.15 #4)
                 float guidedPopSum = 0f, guidedFiring = 0f, unguidedFiring = 0f, artilleryProjectiles = 0f; // v0.16 item 4
@@ -195,13 +238,23 @@ namespace InterplanetaryAI
                 int guidedCount = 0;
                 foreach (WeaponGameplayData weapon in me.WeaponHandler.Weapons)
                 {
-                    if (weapon == null || weapon.IsLaser || weapon.WeaponData == null || weapon.Building == null) continue;
-                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || !weapon.Building.Power.HasPower) continue;
+                    if (weapon == null || weapon.WeaponData == null || weapon.Building == null) continue;
+                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || weapon.Building.Power == null || !weapon.Building.Power.HasPower) continue;
+                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
+                    if (weapon.IsLaser)
+                    {
+                        // Terra v0.28 #5: lasers only participate in strategy when the laser patches are actually active.
+                        if (Plugin.LasersActive)
+                        {
+                            lasers++;
+                            if (live != null) laserFiring += Math.Max(0, (int)live.EnergyFiringCost);
+                        }
+                        continue;
+                    }
                     weapons++;
                     string id = weapon.WeaponData.id.Value;
                     bool guidedWeapon = AiPatches.IsGuided(weapon);
                     if (guidedWeapon) guidedIds.Add(id);
-                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
                     if (guidedWeapon)
                     {
                         guidedCount++;
@@ -287,7 +340,9 @@ namespace InterplanetaryAI
                 decision = Strategy.Decide(turn, war, salvo, accuracy, targets, DefensePlanner.Counters, state.LastStrikeTurn, state.HoldTurns,
                     weapons, Plugin.StrategyCfg, state.LastCommitId, state.LastWeapons, underAttack, accuracyById, hitLastPhase,
                     guidedIds, guidedPopDamage, guidedFunded, AverageById(popSumById, countById),
-                    impactsBy, state.FreeEnergy, state.FiringCost);
+                    impactsBy, state.FreeEnergy, state.FiringCost, lasers);
+                state.Lasers = lasers;
+                state.LaserFiring = laserFiring;
                 state.GuidedFiring = guidedFiring;
                 state.UnguidedFiring = unguidedFiring;
                 state.ArtilleryProjectiles = artilleryProjectiles;
@@ -296,6 +351,30 @@ namespace InterplanetaryAI
                 {
                     decision.Fire = true; // cannot stop the shots: do not take their energy either
                     decision.Reason += "/hold-unavailable";
+                }
+                // v0.28: latch which enemies' shields stop regular lasers (observed pass or remembered Shield Defenses).
+                // Terra v0.28 #5: skip when lasers are off so lasers-off saves stay identical to v0.27.2.
+                if (Plugin.LasersActive)
+                {
+                    int recoveryMin = LaserTargeting.RecoveryMinImpacts(Plugin.LaserShieldMinImpacts.Value, Plugin.LaserProbeCount.Value);
+                    foreach (EnemyView view in views)
+                    {
+                        int knownShields = 0;
+                        Dictionary<string, int> known;
+                        if (economy.KnownDefenses.TryGetValue(view.PlayerId, out known) && known != null)
+                            known.TryGetValue("bui_ShieldDefense", out knownShields);
+                        int[] obs = Plugin.Ledger.ObservedCounts(me.PlayerID, view.PlayerId, "wea_Laser");
+                        if (LaserTargeting.TargetShielded(obs[0], obs[1], knownShields, Plugin.DefensesForFullCover.Value,
+                            Plugin.LaserShieldMinImpacts.Value, Plugin.LaserShieldMinPass.Value, recoveryMin))
+                        {
+                            state.SuppressedLaserTargets.Add(view.PlayerId);
+                        }
+                    }
+                    state.LaserSuppressedOnCommit = decision.CommitTargetId >= 0 && state.SuppressedLaserTargets.Contains(decision.CommitTargetId);
+                    bool lasersOnlyArmy = weapons == 0 && lasers > 0;
+                    state.LaserProbeBudget = decision.War
+                        ? LaserTargeting.ProbeAllowance(decision.Fire, state.LaserSuppressedOnCommit, Plugin.LaserProbeCount.Value, lasersOnlyArmy, turn)
+                        : 0;
                 }
                 state.Decision = decision;
             }
@@ -309,11 +388,12 @@ namespace InterplanetaryAI
 
             int aimedBefore = state.LastCommitId;
             state.LastCommitId = decision.CommitTargetId;
+            // Point the weapons before releasing upkeep so laser release knows which lasers have an active target.
+            AssignTargets(core, decision.CommitTargetId);
             if (!decision.Fire) Release(core, state);
+            else ReleaseSuppressedLasers(core, state);
             // v0.12: a strike turn gets the long aiming window; a hold turn keeps the game's 20 s (nothing will fire).
             SetAimWindow(core, decision.Fire ? Plugin.AimingWindowSeconds.Value : NativeAimWindow);
-            // Point the weapons. Native targeting already ran in AICore.BeginTurn; trajectory search starts in Update.
-            AssignTargets(core, decision.CommitTargetId);
             Log(me, turn, decision, state, aimedBefore);
         }
 
@@ -343,15 +423,41 @@ namespace InterplanetaryAI
         private static void Release(AICore core, State state)
         {
             // v0.27.1 (Terra v0.27 #1): the lasers' firing energy stays reserved when they may fire on this held turn.
+            // v0.28: lasers that are suppressed (shielded target) or have no valid LOS target release their energy too,
+            // tracked separately from state.ReleasedEnergy so LateFreeFire reclaims only ordinary weapons' reservation.
             bool lasersMayFire = Plugin.LasersActive && LaserPolicy.MayFire(state.Decision != null, state.Decision != null && state.Decision.War);
-            int energyBack = LaserPolicy.ReleasedEnergy(core.Resources.EnergyUpkeep, lasersMayFire ? LaserPatches.FiringReserve(core.PlayerData) : 0, lasersMayFire);
+            int totalLaser = lasersMayFire ? LaserPatches.FiringReserve(core.PlayerData) : 0;
+            int ordinaryBack = LaserPolicy.ReleasedEnergy(core.Resources.EnergyUpkeep, totalLaser, lasersMayFire);
+            int laserBack = 0;
+            if (lasersMayFire && totalLaser > 0)
+            {
+                int activeLaser = LaserPatches.ActiveFiringReserve(core, state.SuppressedLaserTargets, state.LaserProbeBudget);
+                laserBack = LaserTargeting.SuppressedLaserRelease(totalLaser, activeLaser, Math.Max(0, core.Resources.EnergyUpkeep - ordinaryBack));
+            }
+            int energyBack = ordinaryBack + laserBack;
             int materialBack = Math.Max(0, core.Resources.MaterialUpkeep);
             core.Resources.Energy += energyBack;
             core.Resources.Material += materialBack;
             core.Construction.ConstructionQueue.AllottedEnergy += energyBack;
             core.Construction.ConstructionQueue.AllottedMaterial += materialBack;
-            state.ReleasedEnergy = energyBack;
+            state.ReleasedEnergy = ordinaryBack;
+            state.ReleasedLaserEnergy = laserBack;
             state.ReleasedMaterial = materialBack;
+        }
+
+        // v0.28: on an ordinary fire turn, suppressed/idle lasers do not fire (except up to LaserProbeBudget probes);
+        // release their reserved firing energy back to construction/other weapons.
+        private static void ReleaseSuppressedLasers(AICore core, State state)
+        {
+            if (!Plugin.LasersActive || state.Decision == null || !state.Decision.War) return;
+            int totalLaser = LaserPatches.FiringReserve(core.PlayerData);
+            if (totalLaser <= 0) return;
+            int activeLaser = LaserPatches.ActiveFiringReserve(core, state.SuppressedLaserTargets, state.LaserProbeBudget);
+            int laserBack = LaserTargeting.SuppressedLaserRelease(totalLaser, activeLaser, core.Resources.EnergyUpkeep);
+            if (laserBack <= 0) return;
+            core.Resources.Energy += laserBack;
+            core.Construction.ConstructionQueue.AllottedEnergy += laserBack;
+            state.ReleasedLaserEnergy = laserBack;
         }
 
         // v0.19: from AiPatches.GoalTargetWeaponsPrefix (AIWeaponTargeting.EndTurn, the last module, so construction's EndTurn
@@ -472,6 +578,8 @@ namespace InterplanetaryAI
                     // v0.16.2: human-first commit, return fire from the commit only, free fire inputs
                     .Bool("humanFirst", d.HumanFirst).Bool("hitByCommit", d.HitByCommit)
                     .Int("freeEnergy", state.FreeEnergy).Int("firingCost", state.FiringCost)
+                    // v0.28: lasers visible in strategy log
+                    .Int("lasers", state.Lasers).Int("laserFiring", state.LaserFiring).Bool("laserSuppressed", state.LaserSuppressedOnCommit)
                     .ToString());
             }
             catch (Exception e)

@@ -165,6 +165,60 @@ namespace InterplanetaryAI.Brain
         // v0.27.1 (Terra v0.27 #5): the laser technology is researched like an urgent counter (after the counters, one
         // queue preemption) from fromTurn on: the plans have it near their end, about T40; a human reaches it at about T21.
         // fromTurn < 0 or an empty id = never.
+        // v0.28: lasers count toward the weapon cap. At the cap the director bought nothing but lasers (they were outside it),
+        // also into a fully shielded target.
+        public static bool AtWeaponCap(int aimedWeapons, int lasers, int maxWeapons)
+        {
+            return maxWeapons > 0 && aimedWeapons + Math.Max(0, lasers) >= maxWeapons;
+        }
+
+        public static bool CapBlocks(bool atCap, bool aimedWeapon, string type)
+        {
+            return atCap && (aimedWeapon || IsLaserType(type));
+        }
+
+        // v0.28 (Pavol, 22 Nov): the purchase score's precision factor. Guided weapons get 1.5 for lock-on; a laser hits any
+        // visible building it aims at, so it gets laserPrecision (default 1.5). Match 36: lasers scored 204 against a
+        // railgun's 375 and were barely bought.
+        public static float PrecisionFactor(string type, bool lockOn, float laserPrecision)
+        {
+            if (lockOn) return 1.5f;
+            return IsLaserType(type) ? Math.Max(0f, laserPrecision) : 1f;
+        }
+
+        // v0.28 (Terra v0.28 #4): an urgent research target that failed to queue `failures` times is refused (limit <= 0 = never).
+        public static bool RefuseAfterFailures(int failures, int limit)
+        {
+            return limit > 0 && failures >= limit;
+        }
+
+        // v0.28: the Telescope Array's technology is urgent from leadTurns before war, or whenever the AI is blind at war.
+        // Matches 34-36 queued it at T14-T19 (war at T16); with lasers on, their research had pushed it behind them.
+        public static bool SightUrgent(int turn, int warFromTurn, int leadTurns, bool warBlind)
+        {
+            return warBlind || (leadTurns >= 0 && turn >= warFromTurn - leadTurns);
+        }
+
+        // v0.28: the urgent research list in order: sight, the counters to known enemy weapons, lasers, shields (Pavol and
+        // Gemini Neon, 22 Nov: lasers before shields). pending(id) = not completed and not refused; empty ids are skipped.
+        public static List<string> UrgentOrder(IList<string> counters, string sightTech, bool sightUrgent, string laserTech,
+            bool laserUrgent, string shieldTech, Func<string, bool> pending)
+        {
+            List<string> order = new List<string>();
+            Action<string> add = id =>
+            {
+                if (!string.IsNullOrEmpty(id) && !order.Contains(id) && pending(id)) order.Add(id);
+            };
+            if (sightUrgent) add(sightTech);
+            if (counters != null) foreach (string id in counters) add(id);
+            if (laserUrgent)
+            {
+                add(laserTech);
+                add(shieldTech);
+            }
+            return order;
+        }
+
         public static bool ResearchUrgent(bool lasersActive, string laserTech, int turn, int fromTurn)
         {
             return lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
@@ -178,9 +232,10 @@ namespace InterplanetaryAI.Brain
         }
 
         // v0.27.1 (Terra v0.27 #3): a laser hits only a building the AI sees now; none is bought while blind.
-        public static bool BuyBlocked(string type, bool blind)
+        // v0.28: nor while the committed target's defenses stop the lasers (match 35: Hello bought 16 lasers into 41 shields).
+        public static bool BuyBlocked(string type, bool blind, bool commitShielded = false)
         {
-            return blind && IsLaserType(type);
+            return IsLaserType(type) && (blind || commitShielded);
         }
     }
 

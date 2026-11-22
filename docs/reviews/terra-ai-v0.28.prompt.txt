@@ -1,0 +1,30 @@
+You are reviewing a change to a BepInEx/HarmonyX mod ("Smarter AI") for the game Interplanetary Enhanced Edition. Read-only: do not edit files, do not run builds. Use paths relative to the repository root for every file read (for example AI/Patches.cs); an absolute path is rejected, and a rejected read is no reason to stop: retry with the relative path.
+
+Background. The unit tests (AI/Tests/Program.cs) cover only the pure code in AI/Brain; everything else runs only inside the game and is NOT tested. v0.23.0 shipped a crash in exactly such a path. Treat every in-game-only path this diff touches as unverified. Your earlier reviews of the laser code: docs/reviews/terra-ai-v0.27.md and terra-ai-v0.27.1.md.
+
+The diff: docs/reviews/v0.28.diff (v0.27.2 at HEAD -> v0.28.0, working tree; AI/Brain/LaserTargeting.cs is new). Written by two agents: Claude (economy side) and Gemini (firing side). The user's goal: lasers enabled as a normal part of the weapon mix (EnableLasers = true, LasersOnly = false, SmartLevels = 0,1,2,3). Two matches on v0.27.2 motivate it: docs/playtests/2026-11-16-v0.27.2-match35.md (lasers only) and 2026-11-22-v0.27.2-match36.md (mixed).
+
+Economy side (Claude):
+1. Research: urgent list ordered sight (tec_AdvancedSignalProcessing, from WarFromTurn - SightLeadTurns or while blind at war, via DirectorPatches.WarBlindLastTurn), counters, lasers, shields (tec_UltrasonicProjection right after the laser tech). LaserPolicy.UrgentOrder / SightUrgent in AI/Brain/Tempo.cs; EconomyPatches.TechQueueBeginTurnPrefix uses it (preemption once per urgent[0]).
+2. Purchases (DirectorPatches.TryWeapon): lasers count toward MaxWeapons (AtWeaponCap with d.Lasers, CapBlocks); purchase score x LaserPrecisionFactor (1.5) for lasers; BuyBlocked(type, blind, commitShielded) with commitShielded = StrategyPatches.IsLaserSuppressedOnCommit(pid).
+3. Defense: with lasers on, Shield Defense's blind weight is LaserShieldBlindWeight (1.5; Kinetic 2, Ion 1; 0.5 without lasers).
+4. Gates: I8 adds laser-fire selectedByTarget[human] through T26; INFO lines for held lasers and urgent research.
+
+Firing side (Gemini):
+5. LaserTargeting.TargetShielded (observed interception over >= LaserShieldMinImpacts impacts, else remembered Shield Defenses >= DefensesForFullCover); StrategyPatches latches suppressed targets per enemy, IsLaserSuppressedOnCommit, and a probe budget (LaserProbeCount on ordinary volley turns).
+6. Laser targeting: PickLaserTarget = committed target first, then the highest-scored unsuppressed enemy in line of sight (LaserAllowFallback = true, the user's choice); LaserPatches.AssignLaserTargets sets TargetEnemy, reorders m_validLaserTargets and re-calls setBuildingsToTry; SetBuildingsToTryPrefix sorts buildings cities > weapons > power > other.
+7. Energy: ActiveFiringReserve reserves only active lasers plus probe lasers; suppressed lasers' upkeep is released on hold and fire turns, separately from state.ReleasedEnergy.
+8. Strategy.Decide takes lasers: with no ordinary weapon but lasers, it keeps CommitTargetId and returns reason "lasers-only" / "peace", Fire false.
+9. Patches.cs: lasers are removed from m_weapons around DetermineShootingWeapons (try/finally) so they never take ordinary hit/miss slots; with AccuracyOverride off the native Hits/Misses are computed over non-lasers only (NonLaserNativeHits); the fire record logs firingHits/firingMisses without lasers and laserHits separately (gate S1 false-failed on lasers in match 36).
+
+Questions, in priority order:
+A. Crashes and stuck turns in the in-game-only code: AssignLaserTargets (field names and types against decompiled/: AILaserTrajectoryWeapon, m_validLaserTargets, TargetEnemy, setBuildingsToTry, IsTurnOver), SetBuildingsToTryPrefix (does it change the game's list, can it return an empty list where the game indexes [0]), the m_weapons removal in try/finally (is m_weapons restored on every path, including exceptions and early returns; does anything between removal and restore read it), the order of AssignTargets / Release / ReleaseSuppressedLasers in StrategyPatches.BeginTurn.
+B. Energy: can released laser upkeep be spent and then also be charged for a laser that fires (probe or fallback target), leaving the AI negative? Does the released amount match what the game reserves? Is LateFreeFire's arithmetic unchanged?
+C. Suppression logic: can a target be suppressed forever (shields destroyed but ledger history old), or never (observed counts that mix lasers and other weapons)? Does it use laser-specific interception or all weapons'?
+D. Research: can sight + laser + shield preemption stall research or loop (s_preempted once per urgent[0], when urgent[0] changes turn to turn; SightLeadTurns at T12 with WarFromTurn 16; the "off-plan-head" guard)? WarBlindLastTurn reads last turn's director state at research time: right turn?
+E. Purchases: AtWeaponCap with lasers: can the AI end with no weapon purchasable for the rest of the match? With LasersActive false, is every v0.27.2 behaviour unchanged (the cap uses d.Lasers which is 0, the precision factor applies only to laser types)?
+F. With EnableLasers = false (the default for other users): can any line of this diff change behaviour versus v0.27.2? Sight research is now urgent from T12 for everyone: intended, but name any side effect.
+G. Logs and gates: do the field names the gate reads (laser-fire selectedByTarget keyed by player name, suppressed, probed, releasedLaserEnergy; director laserShieldBlocked; research sight/shield) match what the code writes?
+H. Tests: is anything important in the pure code untested, or tested in a way that could not fail?
+
+Output: a markdown report. Start with a line "verdict: ship" or "verdict: ship with fixes" or "verdict: do not ship" (judge lasers off and lasers on separately if they differ). Then numbered findings, each with severity (blocker / major / minor), file:line, the failure scenario, and a suggested fix. Do not quote more than 3 consecutive lines from decompiled/ (copyrighted); describe it instead.

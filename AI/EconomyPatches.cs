@@ -487,7 +487,7 @@ namespace InterplanetaryAI
                 PlayerTechnologyHandler tech = core.PlayerData.TechnologyHandler;
                 int pid = core.PlayerData.PlayerID;
                 // v0.11: a known enemy weapon we cannot counter puts its counter-defense's tech first.
-                List<string> urgent = new List<string>();
+                List<string> counters = new List<string>();
                 AiEconomyState economy;
                 if (Plugin.CounterResearch.Value && States.TryGetValue(pid, out economy) && economy.EnemyWeapons.Count > 0)
                 {
@@ -499,14 +499,20 @@ namespace InterplanetaryAI
                         return data != null && available.IsBuildingAvailable(data);
                     }))
                     {
-                        if (!SafeCompleted(tech, id, pid) && !s_refused.Contains(pid + ":" + id)) urgent.Add(id);
+                        counters.Add(id);
                     }
                 }
                 // v0.27.1 (Terra v0.27 #5): with lasers on, their technology is urgent from LaserResearchFromTurn, after the counters.
+                // v0.28: the urgent list is sight, counters, lasers, shields (LaserPolicy.UrgentOrder); sight from SightLeadTurns
+                // before war or while blind at war, shields right after lasers.
                 string laserTech = Plugin.LaserTech.Value;
-                if (LaserPolicy.ResearchUrgent(Plugin.LasersActive, laserTech, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value)
-                    && !urgent.Contains(laserTech) && !SafeCompleted(tech, laserTech, pid) && !s_refused.Contains(pid + ":" + laserTech))
-                    urgent.Add(laserTech);
+                string sightTech = Plugin.SightTech.Value;
+                string shieldTech = Plugin.ShieldTech.Value;
+                bool sightUrgent = LaserPolicy.SightUrgent(GameManager.CurrentTurn, Plugin.WarFromTurn.Value, Plugin.SightLeadTurns.Value,
+                    DirectorPatches.WarBlindLastTurn(pid));
+                bool laserUrgent = LaserPolicy.ResearchUrgent(Plugin.LasersActive, laserTech, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value);
+                List<string> urgent = LaserPolicy.UrgentOrder(counters, sightTech, sightUrgent, laserTech, laserUrgent, shieldTech,
+                    id => !SafeCompleted(tech, id, pid) && !s_refused.Contains(pid + ":" + id));
                 // v0.11.1 (Terra v0.11 #5): the engine queues a target with its prerequisites, so waiting for an empty queue
                 // could delay the counter by a whole chain. An urgent counter not yet queued replaces the queue once
                 // (research progress is kept per technology).
@@ -583,7 +589,8 @@ namespace InterplanetaryAI
                         if (!s_ownedQueue.TryGetValue(pid, out owned)) { owned = new HashSet<string>(); s_ownedQueue[pid] = owned; }
                         foreach (string q in after) owned.Add(q); // v0.16 item 2: what the plan queued (prerequisites included)
                         Plugin.WriteDecision(new Json().Str("e", "research").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
-                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", urgent.Contains(next) && next != laserTech).Bool("laser", next == laserTech)
+                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", counters.Contains(next)).Bool("laser", next == laserTech).Bool("sight", next == sightTech && sightUrgent)
+                                .Bool("shield", next == shieldTech && laserUrgent)
                             .Bool("preempted", preempt).ToString());
                         added++;
                         before = after;
@@ -593,6 +600,16 @@ namespace InterplanetaryAI
                     if (preempt && added == 0) // the old queue is back; try the plan at the next boundary
                     {
                         if (preemptKey != null) s_preempted.Remove(preemptKey);
+                        // Terra v0.28 #4: an urgent target that cannot be queued is retried a bounded number of times, then
+                        // refused for this AI, so it cannot block the urgent work behind it every turn.
+                        string failKey = pid + ":" + next;
+                        int fails;
+                        s_preemptFails.TryGetValue(failKey, out fails);
+                        s_preemptFails[failKey] = ++fails;
+                        bool refuse = LaserPolicy.RefuseAfterFailures(fails, PreemptRetryLimit);
+                        if (refuse) s_refused.Add(failKey);
+                        Plugin.WriteDecision(new Json().Str("e", "research-failed").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
+                            .Str("target", next).Int("failures", fails).Bool("refused", refuse).ToString());
                         return;
                     }
                     if (added > 0) return;             // keep what was queued; the rest at the next boundary
@@ -609,6 +626,8 @@ namespace InterplanetaryAI
         // "playerId:techId": refused for that AI only (Terra v0.11 #5: one AI's failure must not hide a tech from the others).
         private static readonly HashSet<string> s_refused = new HashSet<string>();
         private static readonly HashSet<string> s_preempted = new HashSet<string>(); // "playerId:techId" urgent preemptions done
+        private static readonly Dictionary<string, int> s_preemptFails = new Dictionary<string, int>(); // v0.28 (Terra v0.28 #4)
+        private const int PreemptRetryLimit = 3;                    // v0.28: failed urgent preemptions before refusing the target
         private static readonly Dictionary<int, HashSet<string>> s_ownedQueue = new Dictionary<int, HashSet<string>>(); // v0.16 item 2
         private static readonly HashSet<string> s_intelWantLogged = new HashSet<string>();
 
@@ -631,6 +650,7 @@ namespace InterplanetaryAI
             States.Clear();
             s_refused.Clear();
             s_preempted.Clear();
+            s_preemptFails.Clear();
             s_ownedQueue.Clear();
             s_intelWantLogged.Clear();
             DirectorPatches.Reset();

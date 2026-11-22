@@ -1,0 +1,20 @@
+You are re-checking the last fixes to a BepInEx/HarmonyX mod ("Smarter AI") for the game Interplanetary Enhanced Edition. Read-only: do not edit files, do not run builds. Use paths relative to the repository root for every file read; an absolute path is rejected, and a rejected read is no reason to stop: retry with the relative path.
+
+Read your review docs/reviews/terra-ai-v0.28.1.md. The changes since then: docs/reviews/v0.28.2-delta.diff (a diff between the two full diffs; the complete current diff is docs/reviews/v0.28.2-full.diff). Read the current AI/Brain/LaserTargeting.cs, AI/LaserPatches.cs (ActiveFiringReserve, SetBuildingsToTryPrefix, GoalLasersPrefix), AI/StrategyPatches.cs (where TargetShielded is called) and AI/DirectorPatches.cs (Abandon).
+
+What changed, by your finding number:
+#1 RecoveryMinImpacts(minImpacts, probeCount) = min(minImpacts, probeCount) (2 at defaults); TargetShielded(..., recoveryMinImpacts): when observed impacts >= recoveryMinImpacts and the observed pass share >= minPassShare, the remembered-shield prior no longer suppresses.
+#2 ActiveLaserReserve: a suppressed-primary probe laser that also has an unsuppressed fallback in its target list is always reserved; only lasers with no fallback share the top-probeBudget pool.
+#3 Abandon decrements CappedLasers for a laser counted in the cap.
+#4 laser-fire splits suppressed (held with a target) and suppressedIdle (idle at assignment); the gate labels them separately.
+Snapshot note: SetBuildingsToTryPrefix copies m_validLaserTargets into a new list at the laser's BeginTurn.
+Tests: 816 checks pass; the full mutation run kills all 75.
+
+Questions:
+A. Are #1-#4 and the snapshot note resolved? What is left?
+B. Does the #1 rule make suppression flap (two probes, one gets through by chance against shields still up: full fire resumes, then is suppressed again)? How much energy can one flap waste at defaults, and is that acceptable for a test match?
+C. Is the #2 reservation now an upper bound on what can be selected in every case you described, including mixed firing costs?
+D. Any new defect in the delta, especially in-game-only code?
+E. Your verdict for a throwaway mixed match (EnableLasers = true, SmartLevels = 0,1,2,3) and for lasers off.
+
+Output: a markdown report. Start with a line "verdict: ship" or "verdict: ship with fixes" or "verdict: do not ship" (lasers off and lasers on separately if they differ). Then numbered findings with severity (blocker / major / minor), file:line, the failure scenario and a suggested fix. Do not quote more than 3 consecutive lines from decompiled/ (copyrighted); describe it instead.

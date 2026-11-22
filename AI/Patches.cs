@@ -180,24 +180,33 @@ namespace InterplanetaryAI
                     slots.Add(slot);
                     gravityWeapons.Add(weapon.TrajectoryWeapon);
                 }
-                if (slots.Count == 0) return;
-
-                int commitIndex = -1;
-                for (int i = 0; i < enemies.Count; i++) if (commitPlayerId >= 0 && enemies[i].PlayerId == commitPlayerId) commitIndex = i;
-                // The whole plan is computed above; only plain assignments from here on.
-                int[] plan = TargetPlanner.Assign(enemies, slots, Plugin.Planner, Plugin.Rng, commitIndex);
-                countByEnemy = new int[enemies.Count];
-                for (int i = 0; i < plan.Length; i++)
+                if (slots.Count > 0)
                 {
-                    if (plan[i] < 0) continue;
-                    gravityWeapons[i].TargetEnemy = planets[plan[i]];
-                    countByEnemy[plan[i]]++;
-                    if (slots[i].UnreachableTargetIds.Count > 0) rerouted++;
+                    int commitIndex = -1;
+                    for (int i = 0; i < enemies.Count; i++) if (commitPlayerId >= 0 && enemies[i].PlayerId == commitPlayerId) commitIndex = i;
+                    // The whole plan is computed above; only plain assignments from here on.
+                    int[] plan = TargetPlanner.Assign(enemies, slots, Plugin.Planner, Plugin.Rng, commitIndex);
+                    countByEnemy = new int[enemies.Count];
+                    for (int i = 0; i < plan.Length; i++)
+                    {
+                        if (plan[i] < 0) continue;
+                        gravityWeapons[i].TargetEnemy = planets[plan[i]];
+                        countByEnemy[plan[i]]++;
+                        if (slots[i].UnreachableTargetIds.Count > 0) rerouted++;
+                    }
+                    logMe = me;
+                    logEnemies = enemies;
+                    logTurn = turn;
+                    logWeapons = slots.Count;
                 }
-                logMe = me;
-                logEnemies = enemies;
-                logTurn = turn;
-                logWeapons = slots.Count;
+                // v0.28: lasers also follow the committed target (with explicit probes + L1b ordered LOS fallback).
+                // Runs even when slots.Count == 0 (lasers-only or lasers-first turns).
+                if (Plugin.LasersActive)
+                {
+                    LaserPatches.AssignLaserTargets(core, weapons, planets, enemies, commitPlayerId,
+                        StrategyPatches.SuppressedLaserTargets(me.PlayerID), StrategyPatches.LaserProbeBudget(me.PlayerID),
+                        Plugin.LaserAllowFallback.Value);
+                }
             }
             catch (Exception e)
             {
@@ -313,6 +322,8 @@ namespace InterplanetaryAI
 
         private static void GoalBeginTurnPostfix(AIWeaponTargetingGoal __instance, List<AITargetableWeapon> weapons)
         {
+            // When AccuracyOverride is off and lasers are active, LaserPatches.GoalBeginTurnPrefix/Finalizer excludes
+            // lasers from native BeginTurn so native AIWeaponAccuracy (incl. level-0 early rule) stays intact (Terra v0.28 #6).
             if (!Plugin.Active || !Plugin.AccuracyOverride.Value) return;
             try
             {
@@ -322,12 +333,6 @@ namespace InterplanetaryAI
                 PlayerData me = core.PlayerData;
                 if (!Plugin.IsSmart(me)) return; // v0.17.1: an original AI keeps its native aim
 
-                float levelAccuracy = AccuracyPlan.ForLevel(Plugin.Accuracy, me.AILevel);
-                // v0.15: live weapons only (the targeting list keeps destroyed entries, Sol + Fable v0.14.2 audits), guided
-                // ones at GuidedAccuracy (Pavol's measured Missile rate), unguided at the level rate.
-                // v0.15.1 (Sol v0.15 #1): counted from the BeginTurn argument, whose Weapon is set in its constructor. The
-                // trajectory weapon's TargetableWeapon back-reference is only set after this postfix (AIWeaponTargeting.cs:
-                // 110-122), so v0.15.0 skipped every newly built weapon and fell back to the level rate.
                 if (weapons == null) return;
                 // v0.15.3 (Sol v0.15.2 #1): only weapons in the player's registry count. The targetable list keeps destroyed
                 // weapons, and a pooled building component can come back Normal and powered under a stale weapon object
@@ -335,7 +340,7 @@ namespace InterplanetaryAI
                 // so they cannot take hit slots or be fired (native completion does not check the registry).
                 HashSet<WeaponGameplayData> registered = RegisteredWeapons(me);
                 List<AITrajectoryWeapon> goalList = s_goalWeapons != null ? s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon> : null;
-                int guided = 0, unguided = 0, stale = 0;
+                int guided = 0, unguided = 0, laserLive = 0, stale = 0;
                 foreach (AITargetableWeapon tw in weapons)
                 {
                     WeaponGameplayData w = tw != null ? tw.Weapon : null;
@@ -345,12 +350,27 @@ namespace InterplanetaryAI
                         continue;
                     }
                     if (!IsOperational(me, w)) continue;
-                    if (w.IsLaser) continue; // v0.27.1 (Terra v0.27 #2): a laser is in neither accuracy class
+                    if (w.IsLaser)
+                    {
+                        laserLive++;
+                        continue; // v0.27.1 (Terra v0.27 #2): a laser is in neither accuracy class
+                    }
                     if (IsGuided(w)) guided++;
                     else unguided++;
                 }
                 int live = guided + unguided;
-                if (live <= 0) return; // nothing operational: leave the native counts alone
+                if (live <= 0)
+                {
+                    if (laserLive > 0)
+                    {
+                        __instance.Hits = 0;
+                        __instance.Misses = 0;
+                        __instance.IsGoalMet = false;
+                        __instance.AreWeaponsTargeted = false;
+                    }
+                    return; // nothing operational: leave the native counts alone when no laser exists
+                }
+                float levelAccuracy = AccuracyPlan.ForLevel(Plugin.Accuracy, me.AILevel);
                 float accuracy = Plugin.GuidedAccuracy.Value > 0f
                     ? AccuracyPlan.MixedRate(guided, Plugin.GuidedAccuracy.Value, unguided, levelAccuracy) : levelAccuracy;
                 int nativeHits = __instance.Hits;
@@ -655,6 +675,8 @@ namespace InterplanetaryAI
             }
             try
             {
+                // LaserPatches.DetermineShootingWeaponsPrefix/Finalizer excludes lasers on every DetermineShootingWeapons
+                // call (native trajectory registration and refresh alike, regardless of RefreshFiringList; Terra v0.28 #6).
                 if (Plugin.RefreshFiringList.Value) __instance.DetermineShootingWeapons();
                 List<AITrajectoryWeapon> missing = (List<AITrajectoryWeapon>)s_goalMissing.GetValue(__instance);
                 if (missing != null && !Plugin.FireMisses.Value)
@@ -806,11 +828,16 @@ namespace InterplanetaryAI
                 StrategyPatches.ReportFired(core.PlayerData.PlayerID, LaserPatches.CountNonLasers(hitting) + LaserPatches.CountNonLasers(missing), // v0.27.1: lasers are no volley
                     assignedById, primaryById);
 
+                // v0.28 (match 36 S1 fix): firingHits/firingMisses count non-lasers so S1 matches fire-paid 1-to-1;
+                // lasers are logged separately as laserHits (and in laser-fire / laser-paid).
+                int nonLaserHits = hitting != null ? LaserPatches.CountNonLasers(hitting) : -1;
+                int nonLaserMisses = missing != null ? LaserPatches.CountNonLasers(missing) : -1;
+                int laserHits = hitting != null ? hitting.Count - nonLaserHits : 0;
                 Plugin.WriteDecision(new Json()
                     .Str("e", "fire").Int("t", turn).Str("ai", core.PlayerData.UserNickName)
                     .Int("retainedEntries", weapons.Count).Int("powered", powered).Int("primaryFound", primary).Int("secondaryOnly", secondary)
                     .Int("plannedHits", __instance.Hits).Int("plannedMisses", __instance.Misses)
-                    .Int("firingHits", hitting != null ? hitting.Count : -1).Int("firingMisses", missing != null ? missing.Count : -1)
+                    .Int("firingHits", nonLaserHits).Int("firingMisses", nonLaserMisses).Int("laserHits", laserHits)
                     .Map("assigned", assignedByTarget).Map("primaryByTarget", primaryByTarget).Int("unreachableMarked", unreachableMarked).ToString());
             }
             catch (Exception e)

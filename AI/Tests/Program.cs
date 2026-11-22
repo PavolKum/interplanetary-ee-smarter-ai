@@ -11,6 +11,7 @@ namespace InterplanetaryAI.Tests
 
         private static int Main()
         {
+            LaserTargetingRules(); // v0.28, Gemini Neon
             RunawayLeaderScoresHighest();
             HumanBiasMultipliesHumanScore();
             GrudgeAndFinishRaiseScore();
@@ -102,6 +103,149 @@ namespace InterplanetaryAI.Tests
             float needed = eligible * stop / p;
             float paid = Math.Min(1f, rolls / needed);
             return n - eligible * stop * paid;
+        }
+
+        // v0.28 firing-side laser targeting, shield suppression, energy release, and Strategy lasers-only checks (Neon).
+        // Call LaserTargetingRules(); from Main() in AI/Tests/Program.cs.
+        private static void LaserTargetingRules()
+        {
+            // TargetShielded: observed interception primary, remembered shields prior, observed pass overrides prior.
+            Check(LaserTargeting.TargetShielded(10, 10, 0, 10f, 8, 0.15f), "10/10 intercepted -> shielded even with 0 remembered shields");
+            Check(LaserTargeting.TargetShielded(8, 7, 0, 10f, 8, 0.15f), "7/8 intercepted (12.5% pass < 15%) -> shielded");
+            Check(!LaserTargeting.TargetShielded(8, 6, 0, 10f, 8, 0.15f), "6/8 intercepted (25% pass >= 15%) -> not shielded");
+            Check(!LaserTargeting.TargetShielded(8, 6, 40, 10f, 8, 0.15f), "observed 25% pass overrides 40 remembered shields (shields ran dry)");
+            Check(!LaserTargeting.TargetShielded(7, 7, 0, 10f, 8, 0.15f), "below minImpacts (7 < 8) with 0 remembered shields -> not shielded yet");
+            Check(LaserTargeting.TargetShielded(0, 0, 10, 10f, 8, 0.15f), "10 remembered shields (>= fullCover 10) -> shielded before wasting shots");
+            Check(!LaserTargeting.TargetShielded(0, 0, 9, 10f, 8, 0.15f), "9 remembered shields (< fullCover 10) -> not shielded");
+            Check(!LaserTargeting.TargetShielded(20, 20, 40, 10f, 8, 0f), "minPassShare 0 disables shield suppression");
+
+            // PickLaserTarget: commit first, then highest-scored unsuppressed LOS fallback when allowFallback=true (L1b).
+            var byScore = new List<int> { 2, 1, 3 };
+            var losAll = new HashSet<int> { 1, 2, 3 };
+            var losOther = new HashSet<int> { 2, 3 };
+            var noneSuppressed = new HashSet<int>();
+            var commitSuppressed = new HashSet<int> { 1 };
+            var allSuppressed = new HashSet<int> { 1, 2, 3 };
+
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, noneSuppressed, true) == 1, "commit in LOS and unsuppressed -> commit");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, noneSuppressed, false) == 1, "strict mode: commit in LOS and unsuppressed -> commit");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losOther, noneSuppressed, true) == 2, "L1b fallback: commit out of LOS -> highest-scored in LOS (2)");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losOther, noneSuppressed, false) == -1, "L1a strict: commit out of LOS -> idle (-1)");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, commitSuppressed, true) == 2, "L1b fallback: commit shielded -> highest-scored unsuppressed (2)");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, commitSuppressed, false) == -1, "L1a strict: commit shielded -> idle (-1)");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, allSuppressed, true) == -1, "all enemies shielded -> idle (-1)");
+            Check(LaserTargeting.PickLaserTarget(1, byScore, new HashSet<int>(), noneSuppressed, true) == -1, "no LOS to any enemy -> idle (-1)");
+
+            // ProbeAllowance: probes only on ordinary fire turns against a suppressed target.
+            Check(LaserTargeting.ProbeAllowance(true, true, 2) == 2, "ordinary fire + suppressed -> 2 probes");
+            Check(LaserTargeting.ProbeAllowance(false, true, 2) == 0, "held turn + suppressed -> 0 probes");
+            Check(LaserTargeting.ProbeAllowance(true, false, 2) == 0, "unsuppressed target -> 0 probes needed");
+            Check(LaserTargeting.ProbeAllowance(true, true, 0) == 0, "probeCount 0 -> 0 probes");
+
+            // SuppressedLaserRelease: releases only unused laser upkeep, clamped to upkeep, fail-closed on sentinel/negative.
+            Check(LaserTargeting.SuppressedLaserRelease(9000, 600, 12000) == 8400, "9k total - 600 probe = 8,400 released");
+            Check(LaserTargeting.SuppressedLaserRelease(9000, 0, 5000) == 5000, "clamped to available upkeep");
+            Check(LaserTargeting.SuppressedLaserRelease(9000, 9000, 12000) == 0, "all lasers active -> 0 released");
+            Check(LaserTargeting.SuppressedLaserRelease(int.MaxValue / 2, 0, 12000) == 0, "fail-closed on total reserve sentinel");
+            Check(LaserTargeting.SuppressedLaserRelease(9000, int.MaxValue / 2, 12000) == 0, "fail-closed on active reserve sentinel");
+            Check(LaserTargeting.SuppressedLaserRelease(-1, 0, 12000) == 0, "fail-closed on negative reserve");
+
+            // NonLaserNativeHits: native goal computed from non-laser live count only (Terra v0.27.1 #2).
+            float carry = 0f;
+            Check(LaserTargeting.NonLaserNativeHits(20, 0.75f, ref carry) == 15, "20 non-lasers at 0.75 native accuracy -> 15 hits (lasers excluded)");
+            Check(LaserTargeting.NonLaserNativeHits(0, 0.75f, ref carry) == 0, "0 non-lasers (lasers only) -> 0 ordinary hits");
+
+            // BuildingPriority: Cities > Weapons > Power > other.
+            Check(LaserTargeting.BuildingPriority(true, false, false) > LaserTargeting.BuildingPriority(false, true, false), "city outranks weapon");
+            Check(LaserTargeting.BuildingPriority(false, true, false) > LaserTargeting.BuildingPriority(false, false, true), "weapon outranks power");
+            Check(LaserTargeting.BuildingPriority(false, false, true) > LaserTargeting.BuildingPriority(false, false, false), "power outranks other");
+
+            // Strategy.Decide with lasers > 0 and weapons == 0: sets CommitTargetId (with HUMAN-FIRST) and reason "lasers-only".
+            var s = new StrategySettings();
+            var counters = DefensePlanner.EnhancedCounters();
+            var tBot = new SalvoTarget { PlayerId = 2, Name = "Bot", Score = 0.8f, IsHuman = false, Defenses = new Dictionary<string, int>(), DefensesSeen = true };
+            var tHuman = new SalvoTarget { PlayerId = 1, Name = "Human", Score = 0.75f, IsHuman = true, Defenses = new Dictionary<string, int>(), DefensesSeen = true };
+            var dLaserWar = Strategy.Decide(22, true, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
+                counters, -1000, 0, 0, s, lasers: 12);
+            Check(dLaserWar.Reason == "lasers-only" && !dLaserWar.Fire, "lasers > 0, weapons == 0 at war -> reason lasers-only, ordinary Fire=false");
+            Check(dLaserWar.CommitTargetId == 1 && dLaserWar.HumanFirst, "lasers-only still picks leading human as CommitTargetId (0.75 >= 0.9*0.8)");
+            Check(dLaserWar.Lasers == 12, "StrategyDecision records operational laser count");
+
+            var dLaserPeace = Strategy.Decide(15, false, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
+                counters, -1000, 0, 0, s, lasers: 5);
+            Check(dLaserPeace.Reason == "peace" && dLaserPeace.CommitTargetId == 1, "lasers-only in peace -> reason peace with CommitTargetId set");
+
+            var dNoWeapons = Strategy.Decide(22, true, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
+                counters, -1000, 0, 0, s, lasers: 0);
+            Check(dNoWeapons.Reason == "no-weapons" && dNoWeapons.CommitTargetId == -1, "0 weapons and 0 lasers -> still no-weapons");
+        // Additional checks for Terra v0.28.1 #1 (probe recovery overriding remembered shields) and #2 (fallback-probe + backup-probe reservation).
+        // Append inside LaserTargetingRules() in AI/Tests/Program.cs.
+        {
+            // Terra v0.28.1 #1: RecoveryMinImpacts + full transition suppress -> shields unpowered -> probes pass -> resume (mixed & lasers-only).
+            int rec = LaserTargeting.RecoveryMinImpacts(8, 2);
+            Check(rec == 2, "recoveryMinImpacts with minImpacts=8, probeCount=2 -> 2 (reachable in 3-turn window)");
+            Check(LaserTargeting.RecoveryMinImpacts(8, 0) == 8, "probeCount 0 keeps full minImpacts");
+
+            // Step 1: suppressed on 40 remembered shields (or 10/10 stopped).
+            Check(LaserTargeting.TargetShielded(10, 10, 40, 10f, 8, 0.15f, rec), "transition 1: 10/10 stopped + 40 shields -> suppressed");
+            // Step 2: shields still up, 2 probes stopped after volley ages out -> stays suppressed.
+            Check(LaserTargeting.TargetShielded(2, 2, 40, 10f, 8, 0.15f, rec), "transition 2: 2/2 probes stopped with 40 remembered shields -> stays suppressed");
+            // Step 3: shields unpowered (still 40 remembered), 2 probes pass -> clears suppression!
+            Check(!LaserTargeting.TargetShielded(2, 0, 40, 10f, 8, 0.15f, rec), "transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)");
+            // Guard: 1 single passing shot below recoveryMin (2) does not prematurely clear 40-shield prior.
+            Check(LaserTargeting.TargetShielded(1, 0, 40, 10f, 8, 0.15f, rec), "1 passing shot below recoveryMin 2 keeps 40-shield suppression");
+            // Guard: 2 stopped shots with 0 remembered shields still does not falsely suppress below minImpacts (8).
+            Check(!LaserTargeting.TargetShielded(2, 2, 0, 10f, 8, 0.15f, rec), "2/2 stopped with 0 remembered shields stays unsuppressed below minImpacts");
+
+            // Terra v0.28.1 #2: ActiveLaserReserve covers fallback-capable probe + backup probe with mixed firing costs.
+            // Laser A (cost 300, probe with fallback) + Laser B (cost 300, backup probe) + Laser C (cost 200, backup probe), probeBudget = 1:
+            // A is in alwaysReserved (300); B & C in suppressedOnly -> top 1 (300) reserved -> total 600 >= A(fallback 300) + B(probe 300).
+            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 200, 300 }, 1) == 600,
+                "fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved");
+            Check(LaserTargeting.ActiveLaserReserve(new List<int>(), new List<int> { 200, 300, 300 }, 2) == 600,
+                "no fallback probes: reserves top 2 highest costs of {200,300,300} = 600");
+            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 300, 300 }, 0) == 300,
+                "probeBudget 0: reserves only unsuppressed/fallback lasers (300), releases suppressed-only");
+        }
+        // Additional checks for Terra v0.28 #2 (explicit probes with fallback + lasers-only cadence) and #3 (ordered candidate fallback).
+        // Append inside LaserTargetingRules() in AI/Tests/Program.cs.
+        {
+            // Terra #2: explicit probes reach shielded commit even when an unsuppressed fallback is in LOS.
+            var byScore2 = new List<int> { 2, 1, 3 };
+            var losBoth = new HashSet<int> { 1, 2, 3 };
+            var shieldedCommit = new HashSet<int> { 1 };
+            int probesAssigned = 0;
+            bool isProbe;
+            int slot0 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
+            Check(slot0 == 1 && isProbe && probesAssigned == 1, "probe slot 1 assigned to shielded commit despite fallback");
+            int slot1 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
+            Check(slot1 == 1 && isProbe && probesAssigned == 2, "probe slot 2 assigned to shielded commit despite fallback");
+            int slot2 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
+            Check(slot2 == 2 && !isProbe && probesAssigned == 2, "laser 3 after probe budget goes to highest-scored unsuppressed fallback");
+
+            // Probe budget 0 -> no probes assigned even when commit is shielded; all go to fallback.
+            int zeroProbes = 0;
+            int slotZero = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 0, ref zeroProbes, out isProbe);
+            Check(slotZero == 2 && !isProbe && zeroProbes == 0, "probe budget 0 sends lasers straight to fallback");
+
+            // Lasers-only probe cadence: probes every 2nd turn when no ordinary weapons exist.
+            Check(LaserTargeting.ProbeAllowance(false, true, 2, lasersOnly: true, turn: 24) == 2, "lasers-only suppressed on even turn -> 2 probes");
+            Check(LaserTargeting.ProbeAllowance(false, true, 2, lasersOnly: true, turn: 25) == 0, "lasers-only suppressed on odd turn -> 0 probes");
+            Check(LaserTargeting.ProbeAllowance(false, true, 0, lasersOnly: true, turn: 24) == 0, "lasers-only with probeCount 0 -> 0 probes");
+            Check(LaserTargeting.ProbeAllowance(false, false, 2, lasersOnly: true, turn: 24) == 0, "lasers-only unsuppressed -> 0 probes");
+
+            // Shield destroyed / drained: once observed pass recovers, TargetShielded flips false and commit gets all lasers.
+            Check(!LaserTargeting.TargetShielded(8, 2, 15, 10f, 8, 0.15f), "shield destroyed/dry (75% observed pass) clears suppression despite remembered shields");
+
+            // Terra #3: OrderLaserCandidates puts primary first, then unsuppressed LOS enemies by score (skipping other shielded planets).
+            var shielded13 = new HashSet<int> { 1, 3 };
+            var ordProbe = LaserTargeting.OrderLaserCandidates(1, byScore2, losBoth, shielded13, true);
+            Check(ordProbe.Count == 2 && ordProbe[0] == 1 && ordProbe[1] == 2, "probe candidate order: commit first, unsuppressed fallback second, other shielded skipped");
+            var ordStrict = LaserTargeting.OrderLaserCandidates(1, byScore2, losBoth, shielded13, false);
+            Check(ordStrict.Count == 1 && ordStrict[0] == 1, "allowFallback=false keeps only primary candidate");
+            var ordEmpty = LaserTargeting.OrderLaserCandidates(1, byScore2, new HashSet<int>(), shielded13, true);
+            Check(ordEmpty.Count == 0, "no LOS -> empty candidate order");
+        }
         }
 
         private static void SalvoEstimateRules()
@@ -1629,6 +1773,36 @@ namespace InterplanetaryAI.Tests
             Check(LaserPolicy.ReleasedEnergy(600, 900, true) == 0 && LaserPolicy.ReleasedEnergy(600, -5, true) == 600, "the release is never negative");
             Check(LaserPolicy.BuyBlocked("type_Laser", true) && !LaserPolicy.BuyBlocked("type_Laser", false), "no laser is bought while blind");
             Check(!LaserPolicy.BuyBlocked("type_Railgun", true), "a railgun is bought blind as before");
+            // v0.28 (economy lane).
+            Check(LaserPolicy.BuyBlocked("type_Laser", false, true), "no laser is bought while the committed target is shielded");
+            Check(!LaserPolicy.BuyBlocked("type_Railgun", false, true), "a shielded target does not block a railgun");
+            Check(!LaserPolicy.BuyBlocked("type_Laser", false, false), "a laser is bought when sighted and unshielded");
+            Check(LaserPolicy.AtWeaponCap(40, 5, 45) && !LaserPolicy.AtWeaponCap(40, 4, 45), "lasers count toward the weapon cap");
+            Check(!LaserPolicy.AtWeaponCap(100, 100, 0), "cap 0 = no cap");
+            Check(LaserPolicy.CapBlocks(true, false, "type_Laser"), "at the cap no laser is bought");
+            Check(LaserPolicy.CapBlocks(true, true, "type_Railgun") && !LaserPolicy.CapBlocks(false, true, "type_Railgun"), "the cap blocks aimed weapons only at the cap");
+            Check(!LaserPolicy.CapBlocks(true, false, "type_AntiNuke"), "the cap leaves non-weapon types alone");
+            Check(LaserPolicy.PrecisionFactor("type_Laser", false, 1.5f) == 1.5f, "a laser gets the precision factor");
+            Check(LaserPolicy.PrecisionFactor("type_Missile", true, 1.5f) == 1.5f && LaserPolicy.PrecisionFactor("type_Railgun", false, 1.5f) == 1f,
+                "lock-on keeps 1.5, a railgun 1");
+            Check(!LaserPolicy.RefuseAfterFailures(2, 3) && LaserPolicy.RefuseAfterFailures(3, 3), "a failed urgent target is refused after 3 failures");
+            Check(!LaserPolicy.RefuseAfterFailures(99, 0), "retry limit 0 = never refuse");
+            Check(LaserPolicy.SightUrgent(12, 16, 4, false) && !LaserPolicy.SightUrgent(11, 16, 4, false), "sight is urgent from 4 turns before war");
+            Check(LaserPolicy.SightUrgent(5, 16, -1, true) && !LaserPolicy.SightUrgent(30, 16, -1, false), "lead -1: sight urgent only while blind at war");
+            HashSet<string> doneTechs = new HashSet<string> { "done" };
+            Func<string, bool> notDone = id => !doneTechs.Contains(id);
+            List<string> order = LaserPolicy.UrgentOrder(new List<string> { "counter" }, "sight", true, "laser", true, "shield", notDone);
+            Check(string.Join(",", order) == "sight,counter,laser,shield", "urgent order: sight, counters, lasers, shields: " + string.Join(",", order));
+            order = LaserPolicy.UrgentOrder(new List<string>(), "sight", false, "laser", false, "shield", notDone);
+            Check(order.Count == 0, "no urgent research without a reason");
+            order = LaserPolicy.UrgentOrder(new List<string> { "shield" }, "done", true, "laser", true, "shield", notDone);
+            Check(string.Join(",", order) == "shield,laser", "completed techs and duplicates are skipped: " + string.Join(",", order));
+            order = LaserPolicy.UrgentOrder(null, "sight", true, "", true, "shield", notDone);
+            Check(string.Join(",", order) == "sight,shield", "an empty tech id is skipped: " + string.Join(",", order));
+            Dictionary<string, int> noDefenses = new Dictionary<string, int> { { "bui_KineticDefense", 1 }, { "bui_IonDefense", 1 } };
+            List<string> allThree = new List<string> { "bui_KineticDefense", "bui_IonDefense", "bui_ShieldDefense" };
+            Check(DefensePlanner.ChooseBlind(noDefenses, allThree, 1.5f) == "bui_ShieldDefense", "with lasers on a shield comes early");
+            Check(DefensePlanner.ChooseBlind(noDefenses, allThree) == "bui_KineticDefense", "without lasers the shield weight is unchanged");
 
             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");

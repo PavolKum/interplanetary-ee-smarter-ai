@@ -24,7 +24,7 @@ namespace InterplanetaryAI
     {
         public const string GUID = "pavol.interplanetary.ai";
         public const string NAME = "Interplanetary EE: Smarter AI";
-        public const string VERSION = "0.27.2";
+        public const string VERSION = "0.28.0";
 
         internal static ManualLogSource Log;
 
@@ -61,6 +61,15 @@ namespace InterplanetaryAI
         internal static ConfigEntry<int> LaserResearchFromTurn;  // v0.27
         internal static ConfigEntry<string> LaserTech;           // v0.27
         internal static bool LasersActive;                       // v0.27: EnableLasers and every laser patch installed
+        internal static ConfigEntry<int> LaserShieldMinImpacts;  // v0.28
+        internal static ConfigEntry<float> LaserShieldMinPass;   // v0.28
+        internal static ConfigEntry<int> LaserProbeCount;        // v0.28
+        internal static ConfigEntry<bool> LaserAllowFallback;    // v0.28
+        internal static ConfigEntry<float> LaserPrecisionFactor; // v0.28
+        internal static ConfigEntry<string> SightTech;           // v0.28
+        internal static ConfigEntry<int> SightLeadTurns;         // v0.28
+        internal static ConfigEntry<string> ShieldTech;          // v0.28
+        internal static ConfigEntry<float> LaserShieldBlindWeight; // v0.28
         internal static ConfigEntry<bool> SmartDefense;
         internal static ConfigEntry<bool> DirectorEnabled;
         internal static ConfigEntry<int> WarFromTurn;
@@ -851,6 +860,7 @@ namespace InterplanetaryAI
             if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
             if (migrated.Value == "0.25") migrated.Value = "0.26"; // v0.26: new settings only, nothing moves
             if (migrated.Value == "0.26") migrated.Value = "0.27"; // v0.27: new settings only, nothing moves
+            if (migrated.Value == "0.27") migrated.Value = "0.28"; // v0.28: new settings only, nothing moves
 
             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
@@ -860,6 +870,24 @@ namespace InterplanetaryAI
             LaserResearchFromTurn = Config.Bind("Lasers", "LaserResearchFromTurn", 12,
                 "v0.27: with lasers on, the laser technology (LaserTech) is researched as urgent from this turn (after counter research; one queue preemption). The plans have it near their end. -1 = leave the plan alone.");
             LaserTech = Config.Bind("Lasers", "LaserTech", "tec_GammaRayLasers", "v0.27: the technology that unlocks the Laser building.");
+            LaserShieldMinImpacts = Config.Bind("Lasers", "LaserShieldMinImpacts", 8,
+                "v0.28: observed impacts on a target before its interception rate decides whether lasers keep firing at it.");
+            LaserShieldMinPass = Config.Bind("Lasers", "LaserShieldMinPass", 0.15f,
+                "v0.28: lasers stop firing at (and stop being bought for) a target when fewer than this share of observed impacts got through its defenses.");
+            LaserProbeCount = Config.Bind("Lasers", "LaserProbeCount", 2,
+                "v0.28: lasers still fired at a shielded target on an ordinary volley turn, to notice when its shields go down. 0 = none.");
+            LaserAllowFallback = Config.Bind("Lasers", "LaserAllowFallback", true,
+                "v0.28: a laser that cannot reach the committed target (no line of sight, or shielded) fires at another enemy it can reach. false = it stays idle and its energy is released.");
+            LaserPrecisionFactor = Config.Bind("Lasers", "LaserPrecisionFactor", 1.5f,
+                "v0.28: purchase score factor for lasers (they hit any visible building they aim at), the same as guided weapons' lock-on factor.");
+            ShieldTech = Config.Bind("Lasers", "ShieldTech", "tec_UltrasonicProjection",
+                "v0.28: the technology that unlocks Shield Defense; with lasers on it is researched as urgent right after LaserTech.");
+            LaserShieldBlindWeight = Config.Bind("Lasers", "LaserShieldBlindWeight", 1.5f,
+                "v0.28: with lasers on, Shield Defense's weight among defenses bought with no known threat (Kinetic 2, Ion 1; 0.5 without lasers).");
+            SightTech = Config.Bind("Research", "SightTech", "tec_AdvancedSignalProcessing",
+                "v0.28: the technology that unlocks the Telescope Array. Researched as urgent from WarFromTurn - SightLeadTurns, or while blind at war, ahead of the laser technology.");
+            SightLeadTurns = Config.Bind("Research", "SightLeadTurns", 4,
+                "v0.28: how many turns before WarFromTurn the sight technology becomes urgent. -1 = only while blind at war.");
             DecisionLog = Config.Bind("Logging", "DecisionLog", true,
                 "Write one JSON line per AI decision to BepInEx/InterplanetaryAI/decisions-<start time>.jsonl.");
 

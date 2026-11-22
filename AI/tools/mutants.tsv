@@ -51,5 +51,27 @@ laser-urgent-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&
 laser-urgent-when-off	Brain/Tempo.cs	return lasersActive && !string.IsNullOrEmpty(laserTech)	return !string.IsNullOrEmpty(laserTech)	lasers off: no urgent
 laser-release-everything	Brain/Tempo.cs	return Math.Max(0, upkeep - (lasersMayFire ? Math.Max(0, laserReserve) : 0));	return Math.Max(0, upkeep);	keeps 900 E
 laser-release-keeps-in-peace	Brain/Tempo.cs	return Math.Max(0, upkeep - (lasersMayFire ? Math.Max(0, laserReserve) : 0));	return Math.Max(0, upkeep - Math.Max(0, laserReserve));	whole reservation is released
-laser-bought-blind	Brain/Tempo.cs	return blind && IsLaserType(type);	return false;	no laser is bought while blind
+laser-bought-blind	Brain/Tempo.cs	return IsLaserType(type) && (blind || commitShielded);	return IsLaserType(type) && commitShielded;	no laser is bought while blind
 intel-refund-any-purchase	Brain/Tempo.cs	if (inBatch && s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;	if (s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;	native-minimum array
+laser-buy-ignores-shield	Brain/Tempo.cs	return IsLaserType(type) && (blind || commitShielded);	return IsLaserType(type) && blind;	committed target is shielded
+laser-outside-cap	Brain/Tempo.cs	return maxWeapons > 0 && aimedWeapons + Math.Max(0, lasers) >= maxWeapons;	return maxWeapons > 0 && aimedWeapons >= maxWeapons;	lasers count toward the weapon cap
+cap-ignores-lasers	Brain/Tempo.cs	return atCap && (aimedWeapon || IsLaserType(type));	return atCap && aimedWeapon;	at the cap no laser is bought
+laser-no-precision	Brain/Tempo.cs	return IsLaserType(type) ? Math.Max(0f, laserPrecision) : 1f;	return 1f;	a laser gets the precision factor
+sight-no-lead	Brain/Tempo.cs	return warBlind || (leadTurns >= 0 && turn >= warFromTurn - leadTurns);	return warBlind;	4 turns before war
+sight-after-counters	Brain/Tempo.cs	if (sightUrgent) add(sightTech);		urgent order
+no-shield-after-lasers	Brain/Tempo.cs	add(shieldTech);		urgent order
+shield-weight-ignored	Brain/DefensePlan.cs	if (defense == "bui_ShieldDefense" && shieldWeight >= 0f) weight = shieldWeight;		shield comes early
+neon-shield-observed	Brain/LaserTargeting.cs	return pass < minPassShare;	return false;	10/10 intercepted
+neon-shield-remembered	Brain/LaserTargeting.cs	return shieldFullCover > 0f && knownShields >= shieldFullCover;	return false;	10 remembered shields
+neon-fallback-not-strict	Brain/LaserTargeting.cs	if (!allowFallback || enemiesByScore == null) return -1;	if (enemiesByScore == null) return -1;	L1a strict
+neon-fallback-suppressed	Brain/LaserTargeting.cs	if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) return enemyId;	if (validLosIds.Contains(enemyId)) return enemyId;	all enemies shielded
+neon-probe-any-turn	Brain/LaserTargeting.cs	if (ordinaryFire) return probeCount;	return probeCount;	held turn + suppressed
+neon-release-no-sentinel	Brain/LaserTargeting.cs	if (totalLaserReserve >= ReserveErrorSentinel || activeLaserReserve >= ReserveErrorSentinel) return 0;	if (false) return 0;	fail-closed on total reserve sentinel
+neon-lasers-only-no-commit	Brain/Strategy.cs	if (best == null || (weapons <= 0 && lasers <= 0))	if (best == null || weapons <= 0)	lasers-only
+research-never-refused	Brain/Tempo.cs	return limit > 0 && failures >= limit;	return false;	refused after 3 failures
+laser-explicit-probe	Brain/LaserTargeting.cs	if (commitId >= 0 && IsSuppressed(suppressedIds, commitId) && probesAssigned < probeBudget && validLosIds.Contains(commitId))	if (false)	probe slot 1 assigned to shielded commit despite fallback
+laser-only-probe-cadence	Brain/LaserTargeting.cs	if (lasersOnly && lasersOnlyEvery > 0 && turn >= 0 && turn % lasersOnlyEvery == 0) return probeCount;	if (false) return probeCount;	lasers-only suppressed on even turn -> 2 probes
+laser-order-skips-shielded	Brain/LaserTargeting.cs	if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) order.Add(enemyId);	if (validLosIds.Contains(enemyId)) order.Add(enemyId);	probe candidate order: commit first, unsuppressed fallback second, other shielded skipped
+laser-probe-recovery	Brain/LaserTargeting.cs	if (recoveryMinImpacts > 0 && observedImpacts >= recoveryMinImpacts && pass >= minPassShare) return false;	if (false) return false;	transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)
+laser-reserve-always	Brain/LaserTargeting.cs	foreach (int c in alwaysReservedCosts) if (c > 0) sum += c;	foreach (int c in alwaysReservedCosts) if (c < 0) sum += c;	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved
+laser-reserve-top-cost	Brain/LaserTargeting.cs	sorted.Sort((a, b) => b.CompareTo(a));	sorted.Sort((a, b) => a.CompareTo(b));	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved

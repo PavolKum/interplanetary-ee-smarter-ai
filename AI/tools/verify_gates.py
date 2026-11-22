@@ -181,8 +181,16 @@ def evaluate(rows, human="jogi", only=None):
     v23 = [r for r in inits if build_version(r.get("build")) >= (0, 23)]
     fires = [r for r in rows if r.get("e") == "fire" and r.get("ai") in ais and r.get("firingHits", 0) + r.get("firingMisses", 0) > 0]
     early = [r for r in fires if r["t"] <= 26]
+    # v0.28 (Terra v0.28 #8): the gate keeps the predeclared measure (ordinary weapons' primary trajectories), so it stays
+    # comparable with its baseline; lasers selected at the human (selection, not payment or impact) are reported beside it.
+    laser_fire = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
+    laser_aimed = sum((r.get("selectedByTarget") or {}).get(human, 0) for r in laser_fire if r.get("t", 99) <= 26)
     aimed = sum((r.get("primaryByTarget") or {}).get(human, 0) for r in early) / max(1, len(ais))
     first = min([r["t"] for r in fires if (r.get("primaryByTarget") or {}).get(human, 0) > 0] or [0])
+    if any("selectedByTarget" in r for r in laser_fire):
+        first_laser = min([r["t"] for r in laser_fire if (r.get("selectedByTarget") or {}).get(human, 0) > 0] or [0])
+        gate(res, "INFO I8 with lasers", "INFO", "%.0f per AI with lasers selected at the human through T26 (%d laser selections); first laser selection at the human T%d" % (
+            aimed + laser_aimed / max(1, len(ais)), laser_aimed, first_laser))
     last_t = max([r.get("t", 0) for r in rows if isinstance(r.get("t"), int)] or [0])
     if not v23:
         gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "before v0.23 (this log: %.0f per AI, first volley T%d)" % (aimed, first))
@@ -271,6 +279,23 @@ def evaluate(rows, human="jogi", only=None):
             min(r.get("t", 0) for r in lf) if lf else "-", sum(r.get("aimed", 0) for r in lf), sum(r.get("selected", r.get("fired", 0)) for r in lf),
             len(paid), sum(r.get("energyPaid", 0) for r in paid), len(lp) - len(paid))
         gate(res, "INFO lasers", "INFO" if paid else "UNTESTED", detail if paid else "no laser paid a shot (%s)" % detail)
+        # v0.28: lasers held back at a shielded target, probe shots, and purchases refused for a shielded commit.
+        if any("suppressed" in r for r in lf):
+            gate(res, "INFO lasers held at shields", "INFO", "%d lasers held for shields with a target, %d idle at assignment (every target shielded), %d probe selections (paid shots: laser-paid), %d energy released; %d laser purchase options refused" % (
+                sum(r.get("suppressed", 0) for r in lf), sum(r.get("suppressedIdle", 0) for r in lf), sum(r.get("probed", 0) for r in lf), sum(r.get("releasedLaserEnergy", 0) for r in lf),
+                sum(r.get("laserShieldBlocked", 0) for r in rows if r.get("e") == "director" and r.get("ai") in ais)))
+    # v0.28: when each AI first queued the sight / laser / shield technologies (research records).
+    techs = {}
+    for r in rows:
+        if r.get("e") == "research" and r.get("ai") in ais:
+            for key in ("sight", "laser", "shield"):
+                if r.get(key) and (r["ai"], key) not in techs:
+                    techs[(r["ai"], key)] = r.get("t")
+            if r.get("target") == "tec_AdvancedSignalProcessing" and (r["ai"], "sight") not in techs:
+                techs[(r["ai"], "sight")] = r.get("t")
+    if techs:
+        gate(res, "INFO urgent research queued", "INFO", "; ".join("%s %s" % (ai, ", ".join("%s T%s" % (k, techs[(ai, k)]) for k in ("sight", "laser", "shield")
+                                                                                       if (ai, k) in techs)) for ai in sorted({a for a, _ in techs})))
     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
     if pf:
         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
@@ -521,6 +546,12 @@ def selftest():
     checks.append(("40 aimed by T26 FAILs I8", status(late, i8) == "FAIL"))
     checks.append(("120 aimed by T26 PASSes I8", status(late + [vol(19, 40), vol(20, 40)], i8) == "PASS"))
     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
+    lzr = lambda t, n: {"e": "laser-fire", "ai": "X", "t": t, "lasers": n, "aimed": n, "selected": n, "selectedByTarget": {"jogi": n}}
+    checks.append(("I8 keeps its predeclared measure: lasers do not pass it", status(late + [vol(19, 40), lzr(20, 40)], i8) == "FAIL"))
+    i8l = "INFO I8 with lasers"
+    info = lambda rs: [d for g, s_, d in evaluate(rs, only=None) if g == i8l]
+    checks.append(("lasers at the human are reported beside I8", any(d.startswith("120 per AI") for d in info(late + [vol(19, 40), lzr(20, 40)]))))
+    checks.append(("lasers after T26 are not in the I8 laser line", any(d.startswith("80 per AI") for d in info(late + [vol(19, 40), lzr(27, 40)]))))
     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
     i11 = "I11 material banked while energy is short"

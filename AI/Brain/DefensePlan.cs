@@ -101,7 +101,9 @@ namespace InterplanetaryAI.Brain
             { "bui_KineticDefense", 2f }, { "bui_IonDefense", 1f }, { "bui_ShieldDefense", 0.5f },
         };
 
-        public static string ChooseBlind(Dictionary<string, int> ownDefenses, ICollection<string> candidates)
+        // v0.28: shieldWeight replaces Shield Defense's weight (with lasers on, LaserShieldBlindWeight: some shields exist
+        // before the first laser hit; match 35 researched and built them only after it).
+        public static string ChooseBlind(Dictionary<string, int> ownDefenses, ICollection<string> candidates, float shieldWeight = -1f)
         {
             string best = null;
             float bestScore = 0f;
@@ -109,6 +111,7 @@ namespace InterplanetaryAI.Brain
             {
                 float weight;
                 if (!BlindWeights.TryGetValue(defense, out weight)) continue;
+                if (defense == "bui_ShieldDefense" && shieldWeight >= 0f) weight = shieldWeight;
                 int own;
                 ownDefenses.TryGetValue(defense, out own);
                 float score = weight / (1 + own);

@@ -121,6 +121,7 @@ namespace InterplanetaryAI.Brain
         public int CommitTargetId = -1;
         public string Reason = "";
         public int Shots;          // weapons ready to fire
+        public int Lasers;         // v0.28: operational laser buildings ready to fire
         public float Arriving;     // at the committed target
         public float Passing;
         public float PassShare;
@@ -358,9 +359,9 @@ namespace InterplanetaryAI.Brain
             int lastCommitId = -1, int lastWeapons = -1, bool underAttack = false, IDictionary<string, float> accuracyById = null,
             bool hitLastPhase = false, ICollection<string> guidedIds = null, float guidedPopDamage = 0f, bool guidedFunded = false,
             IDictionary<string, float> guidedPopDamageById = null,
-            IDictionary<int, int> lastPhaseImpactsBy = null, float freeEnergy = -1f, float firingCost = 0f)
+            IDictionary<int, int> lastPhaseImpactsBy = null, float freeEnergy = -1f, float firingCost = 0f, int lasers = 0)
         {
-            StrategyDecision d = new StrategyDecision { War = war, Shots = weapons };
+            StrategyDecision d = new StrategyDecision { War = war, Shots = weapons, Lasers = Math.Max(0, lasers) };
             float maxScore = 0f, maxPassing = 0f;
             SalvoTarget human = null;
             foreach (SalvoTarget t in targets)
@@ -371,28 +372,44 @@ namespace InterplanetaryAI.Brain
                 maxPassing = Math.Max(maxPassing, t.Passing); // v0.18
                 if (t.IsHuman && human == null) human = t;
             }
+            bool lasersOnly = weapons <= 0 && lasers > 0;
             SalvoTarget best = null, previous = null;
             foreach (SalvoTarget t in targets)
             {
-                t.Value = t.Passing * (1f + s.LeaderInfluence * (maxScore > 0f ? t.Score / maxScore : 0f));
-                if (s.LowYieldTurns > 0 && t.LowYieldTurns >= s.LowYieldTurns) t.Value *= s.LowYieldDiscount;
+                t.Value = lasersOnly
+                    ? t.Score
+                    : t.Passing * (1f + s.LeaderInfluence * (maxScore > 0f ? t.Score / maxScore : 0f));
+                if (!lasersOnly && s.LowYieldTurns > 0 && t.LowYieldTurns >= s.LowYieldTurns) t.Value *= s.LowYieldDiscount;
                 if (best == null || t.Value > best.Value) best = t;
                 if (t.PlayerId == lastCommitId) previous = t;
             }
             // Stay on last turn's target unless another is clearly better: a new target costs a turn of aiming.
             if (previous != null && best != previous && best.Value < s.CommitStickiness * previous.Value) best = previous;
             // v0.16.2: the leading human is the commit whenever enough of the salvo reaches him (HumanFirstShare).
-            if (HumanFirstHolds(human, maxScore, s, maxPassing))
+            if (lasersOnly)
+            {
+                if (human != null && s.HumanFirstShare > 0f && maxScore > 0f && human.Score >= s.HumanFirstShare * maxScore)
+                {
+                    d.HumanFirst = true;
+                    best = human;
+                }
+            }
+            else if (HumanFirstHolds(human, maxScore, s, maxPassing))
             {
                 d.HumanFirst = true;
                 best = human;
             }
-            if (best == null || weapons <= 0)
+            if (best == null || (weapons <= 0 && lasers <= 0))
             {
                 d.Reason = "no-weapons";
                 return d;
             }
             d.CommitTargetId = best.PlayerId;
+            if (lasersOnly)
+            {
+                d.Reason = war ? "lasers-only" : "peace";
+                return d;
+            }
             d.Arriving = best.Arriving;
             d.Passing = best.Passing;
             d.PassShare = best.Arriving > 0f ? best.Passing / best.Arriving : 0f;

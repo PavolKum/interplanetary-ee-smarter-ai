@@ -1,0 +1,22 @@
+You are re-checking fixes to a BepInEx/HarmonyX mod ("Smarter AI") for the game Interplanetary Enhanced Edition. Read-only: do not edit files, do not run builds. Use paths relative to the repository root for every file read (for example AI/Patches.cs); an absolute path is rejected, and a rejected read is no reason to stop: retry with the relative path.
+
+Read your earlier review docs/reviews/terra-ai-v0.28.md, then the full current diff docs/reviews/v0.28.1.diff (v0.27.2 at HEAD -> v0.28.0 with your findings fixed; your first review saw docs/reviews/v0.28.0-first.diff). Then the code it touches: AI/LaserPatches.cs (all; PatchCount is now 10), AI/Brain/LaserTargeting.cs, AI/StrategyPatches.cs, AI/Patches.cs, AI/DirectorPatches.cs (TryWeapon, the building loop, CountsInWeaponCap, WarBlindLastTurn), AI/EconomyPatches.cs (the urgent research block and its failure path), AI/tools/verify_gates.py (I8). Check game types against decompiled/.
+
+What changed, by your finding number:
+#1 DirectorState.CappedLasers counts lasers inside the cap (LasersActive, no superweapon) and is incremented when TryWeapon queues one.
+#2 LaserTargeting.PickLaserSlot assigns up to probeBudget lasers to the shielded commit even when fallbacks exist; ProbeAllowance gives lasers-only armies probes every 2nd turn.
+#3 OrderLaserCandidates (commit first, then unsuppressed line-of-sight enemies by score); SetOrderedValidTargets assigns a NEW list to m_validLaserTargets (the game's list is not mutated); UpdatePrefix stops when a fallback planet finds a visible building; GoalLasersPrefix accepts a secondary trajectory when LaserAllowFallback is on.
+#4 a failed urgent preemption is refused after 3 failures (s_preemptFails, a research-failed record); WarBlindLastTurn uses exactly the previous turn.
+#5 lasers count toward the cap and into Strategy.Decide only while Plugin.LasersActive; Solar Laser is out of the cap.
+#6 new patches: GoalBeginTurnPrefix + GoalBeginTurnFinalizer on AIWeaponTargetingGoal.BeginTurn filter lasers out of its weapons argument when AccuracyOverride is off (native accuracy for non-lasers) and put them back; DetermineShootingWeaponsPrefix + Finalizer exclude lasers at every DetermineShootingWeapons call; the RefreshFiringList-only block in Patches.cs is removed.
+Readiness note: AreAllWeaponsTargetedPostfix on AIWeaponTargeting.get_areAllWeaponsTargeted treats lasers with IsTurnOver as done.
+#7 the stale mutant is updated; the full mutation run kills all 71. #8 I8 keeps its predeclared measure; lasers are a separate INFO line.
+Tests: 806 checks pass; the game build has no warnings.
+
+Questions:
+A. For each of #1-#8 and the readiness note: resolved, partly, or not? What is left?
+B. New defects in the in-game-only code, above all the four new patches: do the target methods exist with exactly those names and one overload (BeginTurn's parameter name for the weapons argument, DetermineShootingWeapons, the areAllWeaponsTargeted getter)? Is every Harmony finalizer signature valid (Exception __exception, return type)? Can a prefix remove lasers and the finalizer fail to restore them (a second call before the finalizer, re-entrancy, a skipped original)? Can the readiness postfix end a turn before an ordinary weapon has aimed, or mark a laser done that is still searching? Can assigning a new list to m_validLaserTargets break any other reader of that field?
+C. Lasers off (EnableLasers = false, the default): does any line of the diff, including the new patches, change behaviour versus v0.27.2 other than the intended sight research? Are the four new patches installed only with lasers on?
+D. Is it safe to run a mixed match with EnableLasers = true, SmartLevels = 0,1,2,3? What should the tester read in the log first (patch count, laser-fire suppressed/probed, research-failed, aim-wait times)?
+
+Output: a markdown report. Start with a line "verdict: ship" or "verdict: ship with fixes" or "verdict: do not ship" (lasers off and lasers on separately if they differ). Then numbered findings with severity (blocker / major / minor), file:line, the failure scenario and a suggested fix. Do not quote more than 3 consecutive lines from decompiled/ (copyrighted); describe it instead.
