@@ -1,0 +1,2 @@
+I’ll trace the laser path through the mod and the decompiled game first, then check the intel budget, gate, research, and migration. I’ll keep this read-only and flag anything that can’t be established from the available code.
+One important interaction has emerged: lasers are added after the volley decision, but the existing strategy and accounting still treat them as if they were outside the firing plan. I’m checking the actual payment and targeting code before judging the consequences.

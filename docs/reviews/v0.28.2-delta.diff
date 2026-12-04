@@ -1,0 +1,260 @@
+176c176
+< index f15a902..1db51ec 100644
+---
+> index f15a902..76cbcc1 100644
+277c277,285
+< @@ -3529,7 +3555,7 @@ namespace InterplanetaryAI
+---
+> @@ -3423,6 +3449,7 @@ namespace InterplanetaryAI
+>                  d.Upkeep -= FiringCost(data);
+>                  d.WeaponEnergySpent = Math.Max(0, d.WeaponEnergySpent - Value(data.build_cost_energy));
+>                  if (IsAimedWeapon(data)) d.AimedWeapons = Math.Max(0, d.AimedWeapons - 1); // Sol v0.12 #7: no phantom cap slots
+> +                else if (CountsInWeaponCap(data)) d.CappedLasers = Math.Max(0, d.CappedLasers - 1); // Terra v0.28.1 #3
+>                  d.FailedThisTurn.Add(id);            // this type found no place this turn; another type may
+>                  d.FailedThisTurn.Remove("weapon");
+>                  d.FailedThisTurn.Remove("weapon-sink");
+> @@ -3529,7 +3556,7 @@ namespace InterplanetaryAI
+382c390
+< index 18a9d35..0fb1d3b 100644
+---
+> index 18a9d35..9c49e31 100644
+410c418
+< @@ -86,6 +100,165 @@ namespace InterplanetaryAI
+---
+> @@ -86,6 +100,163 @@ namespace InterplanetaryAI
+436,437c444,445
+< +                int sum = 0;
+< +                List<int> suppressedCosts = new List<int>();
+---
+> +                List<int> alwaysReserved = new List<int>();
+> +                List<int> suppressedOnly = new List<int>();
+449c457
+< +                        sum += cost; // not in targeting list yet: keep conservatively reserved
+---
+> +                        alwaysReserved.Add(cost); // not in targeting list yet: keep conservatively reserved
+456c464,469
+< +                        suppressedCosts.Add(cost);
+---
+> +                        // Terra v0.28.1 #2: if this probe laser also carries an unsuppressed fallback candidate in
+> +                        // m_validLaserTargets, reserve it unconditionally so falling back cannot under-reserve a backup probe.
+> +                        List<LaserValidTarget> valid = s_valid != null ? s_valid.GetValue(laser) as List<LaserValidTarget> : null;
+> +                        bool hasFallback = valid != null && valid.Count > 1;
+> +                        if (hasFallback) alwaysReserved.Add(cost);
+> +                        else suppressedOnly.Add(cost);
+459c472
+< +                    sum += cost;
+---
+> +                    alwaysReserved.Add(cost);
+461,468c474
+< +                // Reserve the highest-cost probeBudget suppressed lasers so mixed firing-cost upgrades never under-reserve.
+< +                if (probeBudget > 0 && suppressedCosts.Count > 0)
+< +                {
+< +                    suppressedCosts.Sort((a, b) => b.CompareTo(a));
+< +                    int take = Math.Min(probeBudget, suppressedCosts.Count);
+< +                    for (int i = 0; i < take; i++) sum += suppressedCosts[i];
+< +                }
+< +                return sum;
+---
+> +                return LaserTargeting.ActiveLaserReserve(alwaysReserved, suppressedOnly, probeBudget);
+576c582
+< @@ -136,24 +309,63 @@ namespace InterplanetaryAI
+---
+> @@ -136,24 +307,64 @@ namespace InterplanetaryAI
+588c594
+< +                int lasers = 0, aimed = 0, selected = 0, suppressed = 0, probed = 0;
+---
+> +                int lasers = 0, aimed = 0, selected = 0, suppressed = 0, suppressedIdle = 0, probed = 0;
+591c597
+< +                    suppressed += idlePair[1];
+---
+> +                    suppressedIdle = idlePair[1];
+640c646,647
+< +                        .Int("suppressed", suppressed).Int("probed", probed).Int("releasedLaserEnergy", releasedLaserEnergy)
+---
+> +                        .Int("suppressed", suppressed).Int("suppressedIdle", suppressedIdle).Int("probed", probed)
+> +                        .Int("releasedLaserEnergy", releasedLaserEnergy)
+645c652,664
+< @@ -231,7 +443,13 @@ namespace InterplanetaryAI
+---
+> @@ -222,16 +433,20 @@ namespace InterplanetaryAI
+>              try
+>              {
+>                  List<LaserValidTarget> targets = s_valid.GetValue(__instance) as List<LaserValidTarget>;
+> -                if (targets == null)
+> -                {
+> -                    targets = new List<LaserValidTarget>();
+> -                    s_valid.SetValue(__instance, targets);
+> -                }
+> +                // Snapshot immediately so a later laser's GetValidTargets call cannot reset this laser's list (Terra v0.28.1).
+> +                targets = targets == null ? new List<LaserValidTarget>() : new List<LaserValidTarget>(targets);
+> +                s_valid.SetValue(__instance, targets);
+>                  int index = (int)s_targetIndex.GetValue(__instance);
+660c679
+< @@ -290,7 +508,12 @@ namespace InterplanetaryAI
+---
+> @@ -290,7 +505,12 @@ namespace InterplanetaryAI
+674c693
+< @@ -300,6 +523,154 @@ namespace InterplanetaryAI
+---
+> @@ -300,6 +520,154 @@ namespace InterplanetaryAI
+829c848
+< @@ -319,7 +690,15 @@ namespace InterplanetaryAI
+---
+> @@ -319,7 +687,15 @@ namespace InterplanetaryAI
+845c864
+< @@ -336,6 +715,36 @@ namespace InterplanetaryAI
+---
+> @@ -336,6 +712,36 @@ namespace InterplanetaryAI
+882c901
+< @@ -369,6 +778,22 @@ namespace InterplanetaryAI
+---
+> @@ -369,6 +775,22 @@ namespace InterplanetaryAI
+1110c1129
+< index a64fa23..b48b027 100644
+---
+> index a64fa23..575200e 100644
+1231c1250
+< @@ -297,6 +352,29 @@ namespace InterplanetaryAI
+---
+> @@ -297,6 +352,30 @@ namespace InterplanetaryAI
+1238a1258
+> +                    int recoveryMin = LaserTargeting.RecoveryMinImpacts(Plugin.LaserShieldMinImpacts.Value, Plugin.LaserProbeCount.Value);
+1247c1267
+< +                            Plugin.LaserShieldMinImpacts.Value, Plugin.LaserShieldMinPass.Value))
+---
+> +                            Plugin.LaserShieldMinImpacts.Value, Plugin.LaserShieldMinPass.Value, recoveryMin))
+1261c1281
+< @@ -309,11 +387,12 @@ namespace InterplanetaryAI
+---
+> @@ -309,11 +388,12 @@ namespace InterplanetaryAI
+1276c1296
+< @@ -343,17 +422,43 @@ namespace InterplanetaryAI
+---
+> @@ -343,17 +423,43 @@ namespace InterplanetaryAI
+1322c1342
+< @@ -472,6 +577,8 @@ namespace InterplanetaryAI
+---
+> @@ -472,6 +578,8 @@ namespace InterplanetaryAI
+1332c1352
+< index 8d78880..c30b5f8 100644
+---
+> index 8d78880..5e9c6cb 100644
+1343c1363
+< @@ -104,6 +105,120 @@ namespace InterplanetaryAI.Tests
+---
+> @@ -104,6 +105,149 @@ namespace InterplanetaryAI.Tests
+1419a1440,1468
+> +        // Additional checks for Terra v0.28.1 #1 (probe recovery overriding remembered shields) and #2 (fallback-probe + backup-probe reservation).
+> +        // Append inside LaserTargetingRules() in AI/Tests/Program.cs.
+> +        {
+> +            // Terra v0.28.1 #1: RecoveryMinImpacts + full transition suppress -> shields unpowered -> probes pass -> resume (mixed & lasers-only).
+> +            int rec = LaserTargeting.RecoveryMinImpacts(8, 2);
+> +            Check(rec == 2, "recoveryMinImpacts with minImpacts=8, probeCount=2 -> 2 (reachable in 3-turn window)");
+> +            Check(LaserTargeting.RecoveryMinImpacts(8, 0) == 8, "probeCount 0 keeps full minImpacts");
+> +
+> +            // Step 1: suppressed on 40 remembered shields (or 10/10 stopped).
+> +            Check(LaserTargeting.TargetShielded(10, 10, 40, 10f, 8, 0.15f, rec), "transition 1: 10/10 stopped + 40 shields -> suppressed");
+> +            // Step 2: shields still up, 2 probes stopped after volley ages out -> stays suppressed.
+> +            Check(LaserTargeting.TargetShielded(2, 2, 40, 10f, 8, 0.15f, rec), "transition 2: 2/2 probes stopped with 40 remembered shields -> stays suppressed");
+> +            // Step 3: shields unpowered (still 40 remembered), 2 probes pass -> clears suppression!
+> +            Check(!LaserTargeting.TargetShielded(2, 0, 40, 10f, 8, 0.15f, rec), "transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)");
+> +            // Guard: 1 single passing shot below recoveryMin (2) does not prematurely clear 40-shield prior.
+> +            Check(LaserTargeting.TargetShielded(1, 0, 40, 10f, 8, 0.15f, rec), "1 passing shot below recoveryMin 2 keeps 40-shield suppression");
+> +            // Guard: 2 stopped shots with 0 remembered shields still does not falsely suppress below minImpacts (8).
+> +            Check(!LaserTargeting.TargetShielded(2, 2, 0, 10f, 8, 0.15f, rec), "2/2 stopped with 0 remembered shields stays unsuppressed below minImpacts");
+> +
+> +            // Terra v0.28.1 #2: ActiveLaserReserve covers fallback-capable probe + backup probe with mixed firing costs.
+> +            // Laser A (cost 300, probe with fallback) + Laser B (cost 300, backup probe) + Laser C (cost 200, backup probe), probeBudget = 1:
+> +            // A is in alwaysReserved (300); B & C in suppressedOnly -> top 1 (300) reserved -> total 600 >= A(fallback 300) + B(probe 300).
+> +            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 200, 300 }, 1) == 600,
+> +                "fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved");
+> +            Check(LaserTargeting.ActiveLaserReserve(new List<int>(), new List<int> { 200, 300, 300 }, 2) == 600,
+> +                "no fallback probes: reserves top 2 highest costs of {200,300,300} = 600");
+> +            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 300, 300 }, 0) == 300,
+> +                "probeBudget 0: reserves only unsuppressed/fallback lasers (300), releases suppressed-only");
+> +        }
+1464c1513
+< @@ -1629,6 +1744,36 @@ namespace InterplanetaryAI.Tests
+---
+> @@ -1629,6 +1773,36 @@ namespace InterplanetaryAI.Tests
+1502c1551
+< index 50d0313..1bd65d3 100644
+---
+> index 50d0313..83c358c 100644
+1505c1554
+< @@ -51,5 +51,24 @@ laser-urgent-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&
+---
+> @@ -51,5 +51,27 @@ laser-urgent-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&
+1530a1580,1582
+> +laser-probe-recovery	Brain/LaserTargeting.cs	if (recoveryMinImpacts > 0 && observedImpacts >= recoveryMinImpacts && pass >= minPassShare) return false;	if (false) return false;	transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)
+> +laser-reserve-always	Brain/LaserTargeting.cs	foreach (int c in alwaysReservedCosts) if (c > 0) sum += c;	foreach (int c in alwaysReservedCosts) if (c < 0) sum += c;	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved
+> +laser-reserve-top-cost	Brain/LaserTargeting.cs	sorted.Sort((a, b) => b.CompareTo(a));	sorted.Sort((a, b) => a.CompareTo(b));	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved
+1532c1584
+< index 0e471cb..7984e63 100644
+---
+> index 0e471cb..525db74 100644
+1558,1559c1610,1611
+< +            gate(res, "INFO lasers held at shields", "INFO", "%d lasers with a primary target held for shields, %d probe shots, %d energy released; %d laser purchase options refused" % (
+< +                sum(r.get("suppressed", 0) for r in lf), sum(r.get("probed", 0) for r in lf), sum(r.get("releasedLaserEnergy", 0) for r in lf),
+---
+> +            gate(res, "INFO lasers held at shields", "INFO", "%d lasers held for shields with a target, %d idle at assignment (every target shielded), %d probe selections (paid shots: laser-paid), %d energy released; %d laser purchase options refused" % (
+> +                sum(r.get("suppressed", 0) for r in lf), sum(r.get("suppressedIdle", 0) for r in lf), sum(r.get("probed", 0) for r in lf), sum(r.get("releasedLaserEnergy", 0) for r in lf),
+1591c1643
+< index 0000000..d531f5e
+---
+> index 0000000..cfbc025
+1594c1646
+< @@ -0,0 +1,134 @@
+---
+> @@ -0,0 +1,167 @@
+1610a1663,1670
+> +        // Recovery threshold a probe cadence can actually reach within the ledger's rolling window (Terra v0.28.1 #1).
+> +        public static int RecoveryMinImpacts(int minImpacts, int probeCount)
+> +        {
+> +            if (probeCount <= 0) return Math.Max(1, minImpacts);
+> +            int rec = Math.Max(1, probeCount);
+> +            return minImpacts > 0 ? Math.Min(minImpacts, rec) : rec;
+> +        }
+> +
+1613c1673,1674
+< +        //    Observed truth overrides remembered shields (if shields ran dry and shots get through, resume firing).
+---
+> +        //  - Recovery (Terra v0.28.1 #1): once at least recoveryMinImpacts probe shots landed and pass >= minPassShare,
+> +        //    observed truth overrides the remembered-shield prior even below minImpacts (e.g. visible unpowered shields).
+1616c1677
+< +            float shieldFullCover, int minImpacts, float minPassShare)
+---
+> +            float shieldFullCover, int minImpacts, float minPassShare, int recoveryMinImpacts = 0)
+1619c1680
+< +            if (minImpacts > 0 && observedImpacts >= minImpacts)
+---
+> +            if (observedImpacts > 0)
+1623c1684,1685
+< +                return pass < minPassShare;
+---
+> +                if (minImpacts > 0 && observedImpacts >= minImpacts) return pass < minPassShare;
+> +                if (recoveryMinImpacts > 0 && observedImpacts >= recoveryMinImpacts && pass >= minPassShare) return false;
+1694a1757,1779
+> +        }
+> +
+> +        // Total firing energy to keep reserved across the laser fleet (Terra v0.28.1 #2):
+> +        //  - alwaysReservedCosts: lasers with an unsuppressed primary target PLUS explicit probe lasers that also carry an
+> +        //    unsuppressed fallback candidate (so a probe that falls back cannot free a slot for a backup probe unreserved).
+> +        //  - suppressedOnlyCosts: lasers whose ONLY candidate is a suppressed target; reserves the top probeBudget highest
+> +        //    costs so mixed firing-cost upgrades never under-reserve.
+> +        public static int ActiveLaserReserve(IList<int> alwaysReservedCosts, IList<int> suppressedOnlyCosts, int probeBudget)
+> +        {
+> +            int sum = 0;
+> +            if (alwaysReservedCosts != null)
+> +            {
+> +                foreach (int c in alwaysReservedCosts) if (c > 0) sum += c;
+> +            }
+> +            if (probeBudget > 0 && suppressedOnlyCosts != null && suppressedOnlyCosts.Count > 0)
+> +            {
+> +                List<int> sorted = new List<int>(suppressedOnlyCosts.Count);
+> +                foreach (int c in suppressedOnlyCosts) if (c > 0) sorted.Add(c);
+> +                sorted.Sort((a, b) => b.CompareTo(a));
+> +                int take = Math.Min(probeBudget, sorted.Count);
+> +                for (int i = 0; i < take; i++) sum += sorted[i];
+> +            }
+> +            return sum;

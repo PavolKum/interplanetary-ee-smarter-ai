@@ -1,0 +1,594 @@
+diff --git a/AI/Brain/Tempo.cs b/AI/Brain/Tempo.cs
+index f55d732..bc89cd7 100644
+--- a/AI/Brain/Tempo.cs
++++ b/AI/Brain/Tempo.cs
+@@ -1,4 +1,5 @@
+ using System;
++using System.Collections.Generic;
+ 
+ namespace InterplanetaryAI.Brain
+ {
+@@ -112,6 +113,7 @@ namespace InterplanetaryAI.Brain
+         public int LastProbeTurn = -1000;
+         public string LastVerdict = "";
+         public int BatchSize;            // v0.16.1: this batch's size (budget-scaled)
++        public int BatchCandidatesBefore; // v0.26: strike candidates (visible cities, plants, weapons) when the batch started
+     }
+ 
+     // v0.16.1 (match 17: 86 Offshore Mines in one turn at T22 and Rare Material x3 drained ~50k a turn; the planet went
+@@ -137,6 +139,47 @@ namespace InterplanetaryAI.Brain
+         }
+     }
+ 
++    // v0.27: the experimental laser switch ([Lasers] EnableLasers) made testable. Pure rules; the hooks are in LaserPatches.
++    public static class LaserPolicy
++    {
++        public static bool IsLaserType(string type)
++        {
++            return type == "type_Laser" || type == "type_EMPLaser" || type == "type_SolarLaser";
++        }
++
++        // A weapon type the director may buy. lasersActive = the laser patches are installed (not just switched on):
++        // without them a laser is never aimed. lasersOnly = the test switch: nothing but lasers.
++        public static bool WeaponTypeAllowed(string type, bool lasersActive, bool lasersOnly)
++        {
++            if (IsLaserType(type)) return lasersActive;
++            return !(lasersActive && lasersOnly);
++        }
++
++        // Lasers are outside the volley logic (no saturation, no pulse, no accuracy quota): they fire whenever the AI is
++        // at war, also on a turn the strategy holds the other weapons. No strategy decision = the native behaviour.
++        public static bool MayFire(bool hasDecision, bool war)
++        {
++            return !hasDecision || war;
++        }
++
++        // The research plan with the laser technology in front, from fromTurn on (the plans have it near their end, about
++        // T40; a human reaches it at about T21). fromTurn < 0 or an empty id = the plan unchanged.
++        public static List<string> ResearchPlan(IList<string> plan, string laserTech, bool lasersActive, int turn, int fromTurn)
++        {
++            List<string> result = new List<string>();
++            bool front = lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
++            if (front) result.Add(laserTech);
++            if (plan != null)
++            {
++                foreach (string tech in plan)
++                {
++                    if (!front || tech != laserTech) result.Add(tech);
++                }
++            }
++            return result;
++        }
++    }
++
+     public static class IntelBudget
+     {
+         public const int ProbeGapTurns = 3;
+@@ -145,11 +188,16 @@ namespace InterplanetaryAI.Brain
+         // are unreadable. A success clears the failure run (and a stop-loss: a probe found something).
+         // v0.16.1 (match 17: the stop-loss tripped after 1,000 E of a ~27,000 E budget): the stop needs both the failure run
+         // and at least stopMinUse of the budget spent. budgetShare 0 = no spend condition (v0.16 behaviour).
++        // v0.26 (match 34: a batch that brought back 17 strike candidates was judged failed, and the bid stopped at T31
++        // with 5,650 of 35,600 E spent while 45 weapons had no target): more strike candidates than at the batch's start
++        // is a success too (candidates < 0 = not given). warBlind (at war, aimed weapons, nothing to strike): the stop-loss
++        // needs the spend; the failure run alone never stops it. The budget share still bounds what is spent.
+         public static void Evaluate(IntelBidState s, int turn, int visibleCities, int blindEnemies, int evalTurns, int failedBatchesStop,
+-            float budgetShare = 0f, float stopMinUse = 0f)
++            float budgetShare = 0f, float stopMinUse = 0f, int candidates = -1, bool warBlind = false)
+         {
+             if (s.BatchBought <= 0 || turn < s.BatchTurn + Math.Max(1, evalTurns)) return;
+-            bool success = visibleCities > s.BatchVisibleBefore || blindEnemies < s.BatchBlindBefore;
++            bool success = visibleCities > s.BatchVisibleBefore || blindEnemies < s.BatchBlindBefore
++                || (candidates >= 0 && candidates > s.BatchCandidatesBefore);
+             if (success)
+             {
+                 s.FailedBatches = 0;
+@@ -161,7 +209,7 @@ namespace InterplanetaryAI.Brain
+                 s.FailedBatches++;
+                 bool spentEnough = budgetShare <= 0f || s.SpentEnergy >= stopMinUse * budgetShare * s.CreditedEnergy;
+                 // Terra v0.16.1 #3: twice the failure run stops regardless of spend, so the stop-loss is always reachable.
+-                if (failedBatchesStop > 0 && s.FailedBatches >= failedBatchesStop && (spentEnough || s.FailedBatches >= 2 * failedBatchesStop))
++                if (failedBatchesStop > 0 && s.FailedBatches >= failedBatchesStop && (spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop)))
+                     s.Stopped = true;
+                 s.LastVerdict = s.Stopped ? "stop-loss" : "failed";
+             }
+@@ -208,7 +256,26 @@ namespace InterplanetaryAI.Brain
+             s.SpentEnergy += Math.Max(0f, energy);
+         }
+ 
+-        public static void Record(IntelBidState s, int turn, float energy, int visibleCities, int blindEnemies)
++        // v0.26: blind at war with weapons to aim. Sight is then worth the whole offense.
++        public static bool WarBlind(bool war, bool blind, int aimedWeapons)
++        {
++            return war && blind && aimedWeapons > 0;
++        }
++
++        // v0.26: turns a batch waits for its verdict. While warBlind the shorter war value applies (intel shows the turn
++        // after it is bought; match 34 bought on T23, T25, T27, T29 and nothing in between). warEvalTurns <= 0 = no change.
++        public static int EvalTurns(bool warBlind, int evalTurns, int warEvalTurns)
++        {
++            return warBlind && warEvalTurns > 0 ? Math.Min(evalTurns, warEvalTurns) : evalTurns;
++        }
++
++        // v0.26: cap on intel buildings; the higher war cap applies only while warBlind.
++        public static int BuildingCap(bool warBlind, int cap, int warCap)
++        {
++            return warBlind ? Math.Max(cap, warCap) : cap;
++        }
++
++        public static void Record(IntelBidState s, int turn, float energy, int visibleCities, int blindEnemies, int candidates = 0)
+         {
+             s.SpentEnergy += Math.Max(0f, energy);
+             if (s.BatchBought == 0 || s.BatchTurn != turn)
+@@ -217,6 +284,7 @@ namespace InterplanetaryAI.Brain
+                 s.BatchBought = 0;
+                 s.BatchVisibleBefore = visibleCities;
+                 s.BatchBlindBefore = blindEnemies;
++                s.BatchCandidatesBefore = candidates;
+                 if (s.Stopped)
+                 {
+                     s.Probes++;
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index 7cffa19..7b4495d 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -140,6 +140,7 @@ namespace InterplanetaryAI
+             public int WarTurn;
+             public bool Blind;                     // no strike candidate visible now on the committed target (Sol v0.16 F6)
+             public int TargetCandidates;
++            public bool WarBlind;                   // v0.26: at war, aimed weapons, no strike candidate
+             public int ForwardDefenseNeed;
+             public int RepairHeld;                 // energy repairs left for the defense reserve this turn
+             public int ReserveWanted;              // defense reserve asked for before the recovery cap
+@@ -599,12 +600,14 @@ namespace InterplanetaryAI
+                 ReportOnce("target-candidates", e);
+             }
+             // v0.16 item 5: credit this turn's energy to the intel budget once, then judge an open batch on what we see now.
++            d.WarBlind = IntelBudget.WarBlind(d.War, d.Blind, d.AimedWeapons); // v0.26
+             if (memory.CreditedTurn != turn)
+             {
+                 memory.Intel.CreditedEnergy += Math.Max(0, me.ResourceHandler.EnergyProductionPerTurn);
+                 memory.CreditedTurn = turn;
+-                IntelBudget.Evaluate(memory.Intel, turn, d.VisibleEnemyCities, d.BlindEnemies, Plugin.IntelEvalTurns.Value, Plugin.IntelFailedBatchesStop.Value,
+-                    Plugin.IntelBudgetShare.Value, Plugin.IntelStopMinBudgetUse.Value);
++                IntelBudget.Evaluate(memory.Intel, turn, d.VisibleEnemyCities, d.BlindEnemies,
++                    IntelBudget.EvalTurns(d.WarBlind, Plugin.IntelEvalTurns.Value, Plugin.IntelWarEvalTurns.Value), Plugin.IntelFailedBatchesStop.Value,
++                    Plugin.IntelBudgetShare.Value, Plugin.IntelStopMinBudgetUse.Value, d.TargetCandidates, d.WarBlind);
+             }
+             // v0.13: weapons are chosen against the enemy the strategy committed to this turn (v0.12.1: the director chose
+             // against the other AI's defenses while every strike went at the human).
+@@ -813,7 +816,7 @@ namespace InterplanetaryAI
+             MatchMemory memory = MemoryOf(core.PlayerData.PlayerID);
+             bool wantVision = d.Blind || d.BlindEnemies > 0;
+             int bidAllowed = IntelBudget.Allowed(memory.Intel, d.Turn, wantVision, Plugin.IntelBidFromTurn.Value, Plugin.IntelBudgetShare.Value, 50f, // cheapest candidate; arrays re-checked at 200
+-                Plugin.IntelBatch.Value, Plugin.IntelEvalTurns.Value, Plugin.IntelProbeMax.Value, 200f);
++                Plugin.IntelBatch.Value, IntelBudget.EvalTurns(d.WarBlind, Plugin.IntelEvalTurns.Value, Plugin.IntelWarEvalTurns.Value), Plugin.IntelProbeMax.Value, 200f);
+             if (d.Steps <= 1) d.IntelAllowed = bidAllowed;
+             d.IntelPolicy = memory.Intel.Stopped ? "stop-loss" : bidAllowed > 0 ? "bid" : wantVision ? "wait" : "seeing";
+             // v0.16 (Sol v0.16 F5): native minimum gets priority but stays inside the budget share; its spend never opens or
+@@ -827,13 +830,13 @@ namespace InterplanetaryAI
+                 int energyBefore = core.Resources.Energy;
+                 // Lidar first: +4 intel for 50 E (an array is 8 intel for 200 E; council N9).
+                 bool bought = TryIntelUpgrade(construction, core, d);
+-                if (!bought && d.IntelBuildings + d.IntelThisTurn < Plugin.MaxIntelBuildings.Value && d.SlotsLeft > 0
++                if (!bought && d.IntelBuildings + d.IntelThisTurn < IntelBudget.BuildingCap(d.WarBlind, Plugin.MaxIntelBuildings.Value, Plugin.MaxIntelBuildingsWar.Value) && d.SlotsLeft > 0
+                     && IntelBudget.BudgetRoom(memory.Intel, Plugin.IntelBudgetShare.Value, 200f))
+                     bought = TryIntelBuilding(construction, core, d);
+                 if (bought)
+                 {
+                     int spent = energyBefore - core.Resources.Energy;
+-                    if (bidAllowed > 0) IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies);
++                    if (bidAllowed > 0) IntelBudget.Record(memory.Intel, d.Turn, spent, d.VisibleEnemyCities, d.BlindEnemies, d.TargetCandidates);
+                     else IntelBudget.RecordSpend(memory.Intel, spent);
+                     return true;
+                 }
+@@ -979,6 +982,7 @@ namespace InterplanetaryAI
+ 
+         private static bool TryBuySuperweapon(AIConstruction construction, AICore core, EconomyPatches.AiEconomyState economy, DirectorState d)
+         {
++            if (Plugin.LasersActive && Plugin.LasersOnly.Value) return false; // v0.27 test switch: no superweapon either
+             // v0.16 (Sol v0.16 F6): a Nuclear Missile is a precision weapon; no purchase while the target offers no candidate.
+             if (Plugin.BlindArtillery.Value && d.Blind && economy.Goal != null && economy.Goal.Building != null
+                 && economy.Goal.Building.weapon_functionality.IsValueSet && IsPrecisionWeapon(economy.Goal.Building.weapon_functionality.Value))
+@@ -1380,7 +1384,9 @@ namespace InterplanetaryAI
+                 WeaponData weapon = weapons.GetWeapon(data.weapon_functionality.Value);
+                 if (weapon == null) continue;
+                 string type = weapon.type.IsValueSet ? weapon.type.Value : "";
+-                if (!Plugin.EnableLasers.Value && (type == "type_Laser" || type == "type_EMPLaser" || type == "type_SolarLaser")) continue;
++                // v0.27: lasers only while the laser patches are installed (v0.26 and earlier offered them on the switch
++                // alone, also when the patches had refused to install); the LasersOnly test switch drops every other type.
++                if (!LaserPolicy.WeaponTypeAllowed(type, Plugin.LasersActive, Plugin.LasersOnly.Value)) continue;
+                 if (atCap && IsAimedWeapon(data)) continue;
+                 int firing = (int)Math.Round((weapon.firing_cost_energy.IsValueSet ? weapon.firing_cost_energy.Value : 0) * globalFiring);
+                 if (d.Upkeep + firing > upkeepCap) continue;
+@@ -3491,7 +3497,7 @@ namespace InterplanetaryAI
+                 .Int("intelProbes", MemoryOf(core.PlayerData.PlayerID).Intel.Probes).Int("intelLidar", d.IntelLidar)
+                 .Int("intelUpgradesQueued", d.IntelUpgradesThisTurn).Int("intelBatchTurn", MemoryOf(core.PlayerData.PlayerID).Intel.BatchTurn)
+                 .Int("intelBatchBought", MemoryOf(core.PlayerData.PlayerID).Intel.BatchBought)
+-                .Bool("blind", d.Blind).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
++                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
+                 .Int("repairHeld", d.RepairHeld).Int("reserveWanted", d.ReserveWanted)
+                 .Int("reserveShortfall", Math.Max(0, d.ReserveWanted - d.DefenseReserve)).Int("defenseUpgrades", d.DefenseUpgradesThisTurn)
+                 .Str("keyTechs", KeyTechs(core.PlayerData)).Str("upgradedDefenses", UpgradedDefenses(core.PlayerData))
+diff --git a/AI/EconomyPatches.cs b/AI/EconomyPatches.cs
+index 6bdd4e7..15ae39e 100644
+--- a/AI/EconomyPatches.cs
++++ b/AI/EconomyPatches.cs
+@@ -546,6 +546,9 @@ namespace InterplanetaryAI
+                     plan = new List<string>(urgent);
+                     plan.AddRange(Plugin.ResearchPlanIds);
+                 }
++                // v0.27: with lasers on, their technology goes to the front of the plan from LaserResearchFromTurn.
++                if (Plugin.LasersActive)
++                    plan = LaserPolicy.ResearchPlan(plan, Plugin.LaserTech.Value, true, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value);
+                 // v0.14.1 (Sol v0.14 #3): queue up to ResearchQueueDepth plan targets at once. The game spends science down the
+                 // queue and keeps the excess at its end (PlayerTechnologyHandler); with one target at a time the queue ran out
+                 // each turn a tech finished and science sat banked until the next boundary.
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index 7f51dbd..3a2f8f6 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.25.0</Version>
++    <Version>0.27.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/LaserPatches.cs b/AI/LaserPatches.cs
+index 6cfc068..4f26be2 100644
+--- a/AI/LaserPatches.cs
++++ b/AI/LaserPatches.cs
+@@ -4,6 +4,8 @@ using System.Reflection;
+ using HarmonyLib;
+ using Interplanetary.AI;
+ using Interplanetary.AI.Trajectories;
++using Interplanetary.GameEngine;
++using InterplanetaryAI.Brain;
+ using Interplanetary.PlayerDataManagement;
+ using Interplanetary.Prefabs;
+ using Interplanetary.Weapons;
+@@ -32,8 +34,57 @@ namespace InterplanetaryAI
+         private static readonly FieldInfo s_toCalculate = AccessTools.Field(typeof(AITargetWeapons), "m_trajectoriesToCalculate");
+         private static readonly MethodInfo s_isLaser = AccessTools.PropertyGetter(typeof(WeaponGameplayData), "IsLaser");
+ 
++        private static readonly FieldInfo s_goalCore = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_core");
++        private static readonly FieldInfo s_goalWeapons = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_weapons");
++        private static readonly FieldInfo s_goalHitting = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_hittingWeapons");
++        private static readonly FieldInfo s_goalMissing = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_missingWeapons");
++
++        internal const int PatchCount = 6;
++
+         private static readonly HashSet<string> s_reportedErrors = new HashSet<string>();
+ 
++        // ---- v0.27: lasers and the firing lists -------------------------------------------------
++        // Runs after the hold-fire / accuracy prefix (Priority.Last). That prefix clears the lists on a held turn and
++        // shapes them for the accuracy quota; neither applies to a laser. Here every laser leaves both lists, and each
++        // laser that found its primary target goes back into the hitting list when LaserPolicy.MayFire.
++        private static void GoalLasersPrefix(AIWeaponTargetingGoal __instance)
++        {
++            try
++            {
++                if (!Plugin.Active || __instance.AreWeaponsTargeted) return;
++                AICore core = s_goalCore.GetValue(__instance) as AICore;
++                if (core == null || core.PlayerData == null || !Plugin.IsSmart(core.PlayerData)) return;
++                List<AITrajectoryWeapon> hitting = s_goalHitting.GetValue(__instance) as List<AITrajectoryWeapon>;
++                List<AITrajectoryWeapon> missing = s_goalMissing.GetValue(__instance) as List<AITrajectoryWeapon>;
++                List<AITrajectoryWeapon> all = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
++                if (hitting == null || all == null) return;
++                hitting.RemoveAll(w => w is AILaserTrajectoryWeapon);
++                if (missing != null) missing.RemoveAll(w => w is AILaserTrajectoryWeapon);
++                bool mayFire = StrategyPatches.LasersMayFire(core.PlayerData.PlayerID);
++                int lasers = 0, aimed = 0, fired = 0;
++                foreach (AITrajectoryWeapon w in all)
++                {
++                    AILaserTrajectoryWeapon laser = w as AILaserTrajectoryWeapon;
++                    if (laser == null) continue;
++                    lasers++;
++                    if (!laser.HasFoundPrimaryTargetTrajectory || laser.TargetPlanet == null) continue;
++                    aimed++;
++                    if (!mayFire || hitting.Contains(w)) continue;
++                    hitting.Add(w);
++                    fired++;
++                }
++                if (lasers > 0)
++                {
++                    Plugin.WriteDecision(new Json().Str("e", "laser-fire").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
++                        .Int("lasers", lasers).Int("aimed", aimed).Int("fired", fired).Bool("mayFire", mayFire).ToString());
++                }
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-goal", e);
++            }
++        }
++
+         // ---- lift the bans --------------------------------------------------------------------
+ 
+         private static IEnumerable<CodeInstruction> UnbanLaserTypesTranspiler(IEnumerable<CodeInstruction> instructions)
+@@ -190,26 +241,29 @@ namespace InterplanetaryAI
+             installed += Patch(harmony, AccessTools.Method(typeof(AILaserTrajectoryWeapon), "setBuildingsToTry"), "SetBuildingsToTryPrefix", null);
+             installed += Patch(harmony, AccessTools.Method(typeof(AILaserTrajectoryWeapon), "Update"), "UpdatePrefix", null);
+             installed += Patch(harmony, AccessTools.Method(typeof(AITargetWeapons), "CalculateTrajectory"), "CalculateTrajectoryPrefix", null);
+-            if (installed == 5 && (s_constructionMatches != 3 || s_targetingMatches != 1))
++            if (s_goalCore != null && s_goalWeapons != null && s_goalHitting != null && s_goalMissing != null)
++                installed += Patch(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "TargetWeapons"), "GoalLasersPrefix", null, Priority.Last);
++            if (installed == PatchCount && (s_constructionMatches != 3 || s_targetingMatches != 1))
+             {
+                 Plugin.Log.LogError("Lasers: IL did not match (construction " + s_constructionMatches + "/3, targeting " + s_targetingMatches + "/1).");
+                 installed = 0;
+             }
+-            if (installed < 5)
++            if (installed < PatchCount)
+             {
+-                Plugin.Log.LogError("Lasers: only " + installed + " of 5 laser patches installed; removing them so the native ban stays intact.");
++                Plugin.Log.LogError("Lasers: only " + installed + " of " + PatchCount + " laser patches installed; removing them so the native ban stays intact.");
+                 harmony.UnpatchSelf(); // dedicated instance: removes only the laser patches
+                 return 0;
+             }
+             return installed;
+         }
+ 
+-        private static int Patch(Harmony harmony, MethodInfo target, string prefix, string transpiler)
++        private static int Patch(Harmony harmony, MethodInfo target, string prefix, string transpiler, int priority = -1)
+         {
+             try
+             {
+                 if (target == null) return 0;
+                 HarmonyMethod pre = prefix == null ? null : new HarmonyMethod(typeof(LaserPatches), prefix);
++                if (pre != null && priority >= 0) pre.priority = priority;
+                 HarmonyMethod trans = transpiler == null ? null : new HarmonyMethod(typeof(LaserPatches), transpiler);
+                 harmony.Patch(target, prefix: pre, transpiler: trans);
+                 return 1;
+diff --git a/AI/Patches.cs b/AI/Patches.cs
+index 35fd23f..7973494 100644
+--- a/AI/Patches.cs
++++ b/AI/Patches.cs
+@@ -690,7 +690,8 @@ namespace InterplanetaryAI
+                         {
+                             WeaponGameplayData wd = w != null && w.TargetableWeapon != null ? w.TargetableWeapon.Weapon : null;
+                             bool blindGuided = Plugin.BlindArtillery.Value && IsGuidedTrajectory(w) && CandidatesFor(me, w, cache) <= 0;
+-                            if (wd == null || !registered.Contains(wd) || !IsOperational(me, wd) || blindGuided) excluded.Add(w);
++                            // v0.27: a laser is outside the class quota (LaserPatches.GoalLasersPrefix places it).
++                            if (wd == null || !registered.Contains(wd) || !IsOperational(me, wd) || blindGuided || w is AILaserTrajectoryWeapon) excluded.Add(w);
+                         }
+                     }
+                     int[] quota;
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index 09f16b7..7807524 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.25.0";
++        public const string VERSION = "0.27.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -57,6 +57,10 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<bool> ResearchPlanEnabled;
+         internal static ConfigEntry<string> ResearchPlan;
+         internal static ConfigEntry<bool> EnableLasers;
++        internal static ConfigEntry<bool> LasersOnly;            // v0.27
++        internal static ConfigEntry<int> LaserResearchFromTurn;  // v0.27
++        internal static ConfigEntry<string> LaserTech;           // v0.27
++        internal static bool LasersActive;                       // v0.27: EnableLasers and every laser patch installed
+         internal static ConfigEntry<bool> SmartDefense;
+         internal static ConfigEntry<bool> DirectorEnabled;
+         internal static ConfigEntry<int> WarFromTurn;
+@@ -315,6 +319,8 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<int> IntelBidFromTurn;
+         internal static ConfigEntry<int> IntelBatch;
+         internal static ConfigEntry<int> IntelEvalTurns;
++        internal static ConfigEntry<int> IntelWarEvalTurns;      // v0.26
++        internal static ConfigEntry<int> MaxIntelBuildingsWar;   // v0.26
+         internal static ConfigEntry<int> IntelFailedBatchesStop;
+         internal static ConfigEntry<int> IntelProbeMax;
+         internal static ConfigEntry<float> PrecisionMinGuided;
+@@ -733,6 +739,10 @@ namespace InterplanetaryAI
+                 "v0.16 item 5: intel bought to find enemy cities waits until this turn, timed to the strike window (a T8 sighting is worthless once the city goes dark).");
+             IntelBatch = Config.Bind("Director", "IntelBatch", 8, "v0.16.1: most intel buildings or Lidar upgrades in one batch; the batch is sized to the remaining budget (budget room / 200 E).");
+             IntelEvalTurns = Config.Bind("Director", "IntelEvalTurns", 2, "v0.16 item 5: turns after a batch before its visibility result is judged.");
++            IntelWarEvalTurns = Config.Bind("Director", "IntelWarEvalTurns", 1,
++                "v0.26: turns an intel batch waits for its verdict while the AI is at war with aimed weapons and no strike candidate (IntelEvalTurns otherwise). Match 34 was blind on 10 of 14 war turns and bought intel on every second one. 0 = always IntelEvalTurns.");
++            MaxIntelBuildingsWar = Config.Bind("Director", "MaxIntelBuildingsWar", 36,
++                "v0.26: cap on intel buildings while at war with aimed weapons and no strike candidate (MaxIntelBuildings otherwise). The intel budget share still bounds the spend.");
+             IntelFailedBatchesStop = Config.Bind("Director", "IntelFailedBatchesStop", 2,
+                 "v0.16 item 5: after this many batches in a row that showed no new enemy city or readable enemy, intel stops (stop-loss) except bounded probes.");
+             IntelProbeMax = Config.Bind("Director", "IntelProbeMax", 2, "v0.16 item 5: single intel buildings allowed after the stop-loss (probes).");
+@@ -839,10 +849,17 @@ namespace InterplanetaryAI
+                 migrated.Value = "0.24";
+             }
+             if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
++            if (migrated.Value == "0.25") migrated.Value = "0.26"; // v0.26: new settings only, nothing moves
++            if (migrated.Value == "0.26") migrated.Value = "0.27"; // v0.27: new settings only, nothing moves
+ 
+             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
+                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
+ 
++            LasersOnly = Config.Bind("Lasers", "LasersOnly", false,
++                "v0.27 TEST SWITCH: with EnableLasers on and the laser patches installed, the Smarter AI buys no weapon but lasers (no railguns, missiles, coilcannons or superweapons). For a throwaway match that exercises only the laser path.");
++            LaserResearchFromTurn = Config.Bind("Lasers", "LaserResearchFromTurn", 12,
++                "v0.27: with lasers on, the laser technology (LaserTech) moves to the front of the research plan from this turn. The plans have it near their end. -1 = leave the plan alone.");
++            LaserTech = Config.Bind("Lasers", "LaserTech", "tec_GammaRayLasers", "v0.27: the technology that unlocks the Laser building.");
+             DecisionLog = Config.Bind("Logging", "DecisionLog", true,
+                 "Write one JSON line per AI decision to BepInEx/InterplanetaryAI/decisions-<start time>.jsonl.");
+ 
+@@ -885,12 +902,13 @@ namespace InterplanetaryAI
+             bool everyLevelSmart = SmartLevelSet.Contains(0) && SmartLevelSet.Contains(1) && SmartLevelSet.Contains(2) && SmartLevelSet.Contains(3);
+             if (EnableLasers.Value && !everyLevelSmart) Log.LogWarning("Lasers stay off: SmartLevels does not cover every level, and the laser patches would change the original AIs.");
+             int laserPatches = EnableLasers.Value && everyLevelSmart ? LaserPatches.Install(new Harmony(GUID + ".lasers")) : 0;
++            LasersActive = laserPatches == LaserPatches.PatchCount;
+             int guards = TurnGuard.Install(m_harmony); // v0.17
+             int aimWatch = AimWatch.Install(m_harmony); // v0.18
+             Log.LogInfo(NAME + " " + VERSION + " loaded; " + patched + " of 19 hooks patched; turn guard " + guards + " of 9; aim watch " + aimWatch + " of 1. Director " + (DirectorEnabled.Value ? "on" : "off")
+                 + ", war from turn " + WarFromTurn.Value + ". Accuracy by level: " + AccuracyByLevel.Value
+                 + "; research plan " + ResearchPlanIds.Count + " techs; superweapons " + Superweapons.Value
+-                + "; lasers " + (EnableLasers.Value ? laserPatches + " of 5 patches" : "off"));
++                + "; lasers " + (EnableLasers.Value ? laserPatches + " of " + LaserPatches.PatchCount + " patches" + (LasersOnly.Value ? ", LASERS ONLY" : "") : "off"));
+         }
+ 
+         private int TryPatch(Type type, string method, string prefix, string postfix, Type patchClass = null, Type[] args = null)
+diff --git a/AI/StrategyPatches.cs b/AI/StrategyPatches.cs
+index 852d0af..3ebbc7f 100644
+--- a/AI/StrategyPatches.cs
++++ b/AI/StrategyPatches.cs
+@@ -84,6 +84,13 @@ namespace InterplanetaryAI
+             return s_states.TryGetValue(playerId, out s) ? s.Decision : null;
+         }
+ 
++        // v0.27: lasers fire at war whatever the volley decision (LaserPolicy.MayFire).
++        internal static bool LasersMayFire(int playerId)
++        {
++            StrategyDecision d = Latest(playerId);
++            return LaserPolicy.MayFire(d != null, d != null && d.War);
++        }
++
+         internal static bool HoldFire(int playerId)
+         {
+             StrategyDecision d = Latest(playerId);
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index bfdc02c..2dc4782 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -1562,6 +1562,54 @@ namespace InterplanetaryAI.Tests
+             IntelBidState st3 = new IntelBidState { CreditedEnergy = 270000f, SpentEnergy = 5000f, FailedBatches = 3, BatchBought = 8, BatchTurn = 25 };
+             IntelBudget.Evaluate(st3, 27, 0, 1, 2, 2, 0.1f, 0.5f);
+             Check(st3.Stopped, "four failed pushes stop even under half the budget");
++            // v0.26 (match 34): strike candidates count, and the bid does not stop on failures alone while blind at war.
++            IntelBidState c1 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, FailedBatches = 0, BatchBought = 8, BatchTurn = 25 };
++            IntelBudget.Evaluate(c1, 27, 0, 1, 2, 2, 0.1f, 0.5f, 17, false);
++            Check(c1.LastVerdict == "success" && c1.FailedBatches == 0, "m34 T27: 17 target candidates regained is a success");
++            IntelBidState c2 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, BatchBought = 8, BatchTurn = 25, BatchCandidatesBefore = 17 };
++            IntelBudget.Evaluate(c2, 27, 0, 1, 2, 2, 0.1f, 0.5f, 17, false);
++            Check(c2.LastVerdict == "failed", "the same number of candidates is no success");
++            IntelBidState c3 = new IntelBidState { CreditedEnergy = 180000f, SpentEnergy = 3600f, BatchBought = 8, BatchTurn = 25 };
++            IntelBudget.Evaluate(c3, 27, 0, 1, 2, 2, 0.1f, 0.5f);
++            Check(c3.LastVerdict == "failed", "candidates not given: judged on cities and readable enemies only");
++            IntelBidState w1 = new IntelBidState { CreditedEnergy = 322000f, SpentEnergy = 5650f, FailedBatches = 3, BatchBought = 8, BatchTurn = 29 };
++            IntelBudget.Evaluate(w1, 31, 0, 1, 2, 2, 0.1f, 0.5f, 0, true);
++            Check(!w1.Stopped && w1.FailedBatches == 4, "m34 T31 blind at war: four failures on 18% of the budget do not stop the bid");
++            IntelBidState w2 = new IntelBidState { CreditedEnergy = 322000f, SpentEnergy = 17000f, FailedBatches = 1, BatchBought = 8, BatchTurn = 29 };
++            IntelBudget.Evaluate(w2, 31, 0, 1, 2, 2, 0.1f, 0.5f, 0, true);
++            Check(w2.Stopped, "blind at war: the stop-loss still trips once half the budget is spent");
++            Check(IntelBudget.WarBlind(true, true, 45) && !IntelBudget.WarBlind(false, true, 45) && !IntelBudget.WarBlind(true, false, 45), "war-blind needs war and blindness");
++            Check(!IntelBudget.WarBlind(true, true, 0), "war-blind needs a weapon to aim");
++            Check(IntelBudget.EvalTurns(true, 2, 1) == 1 && IntelBudget.EvalTurns(false, 2, 1) == 2, "a war-blind batch is judged after one turn");
++            Check(IntelBudget.EvalTurns(true, 2, 0) == 2, "war eval turns 0 = no change");
++            Check(IntelBudget.BuildingCap(true, 21, 36) == 36 && IntelBudget.BuildingCap(false, 21, 36) == 21, "the higher intel cap only while war-blind");
++            IntelBidState w3 = new IntelBidState { CreditedEnergy = 200000f };
++            IntelBudget.Record(w3, 23, 400f, 0, 1, 0);
++            IntelBudget.Evaluate(w3, 24, 0, 1, IntelBudget.EvalTurns(true, 2, 1), 2, 0.1f, 0.5f, 0, true);
++            Check(IntelBudget.Allowed(w3, 24, true, 14, 0.1f, 50f, 8, IntelBudget.EvalTurns(true, 2, 1), 2, 200f) == 8, "war-blind: a new batch the turn after the last");
++            IntelBidState w4 = new IntelBidState { CreditedEnergy = 200000f };
++            IntelBudget.Record(w4, 23, 400f, 0, 1, 0);
++            IntelBudget.Evaluate(w4, 24, 0, 1, 2, 2, 0.1f, 0.5f, 0, false);
++            Check(IntelBudget.Allowed(w4, 24, true, 14, 0.1f, 50f, 8, 2, 2, 200f) == 0, "not war-blind: still a two-turn wait");
++            IntelBidState w5 = new IntelBidState { CreditedEnergy = 200000f };
++            IntelBudget.Record(w5, 25, 1600f, 0, 1, 3);
++            Check(w5.BatchCandidatesBefore == 3, "a batch records the candidates it started with");
++            // v0.27: lasers.
++            Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, false) && !LaserPolicy.WeaponTypeAllowed("type_Laser", false, false), "a laser only while the laser patches are installed");
++            Check(!LaserPolicy.WeaponTypeAllowed("type_EMPLaser", false, true) && !LaserPolicy.WeaponTypeAllowed("type_SolarLaser", false, false), "EMP and solar lasers are lasers too");
++            Check(LaserPolicy.WeaponTypeAllowed("type_Railgun", true, false) && LaserPolicy.WeaponTypeAllowed("type_Railgun", false, false), "a railgun as before");
++            Check(!LaserPolicy.WeaponTypeAllowed("type_Railgun", true, true), "lasers only: no railgun");
++            Check(LaserPolicy.WeaponTypeAllowed("type_Railgun", false, true), "lasers only without the patches changes nothing");
++            Check(LaserPolicy.WeaponTypeAllowed("type_Laser", true, true), "lasers only: a laser");
++            Check(LaserPolicy.MayFire(true, true) && !LaserPolicy.MayFire(true, false), "lasers fire at war, not in peace");
++            Check(LaserPolicy.MayFire(false, false), "no strategy decision: lasers as the game would");
++            List<string> lp = new List<string> { "tec_A", "tec_GammaRayLasers", "tec_B" };
++            List<string> lf = LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 12, 12);
++            Check(lf.Count == 3 && lf[0] == "tec_GammaRayLasers" && lf[1] == "tec_A" && lf[2] == "tec_B", "laser tech to the front, once");
++            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 11, 12)[0] == "tec_A", "laser tech waits for its turn");
++            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", false, 20, 12)[0] == "tec_A", "lasers off: the plan as it was");
++            Check(LaserPolicy.ResearchPlan(lp, "tec_GammaRayLasers", true, 20, -1)[0] == "tec_A", "laser research turn -1: the plan as it was");
++            Check(LaserPolicy.ResearchPlan(lp, "", true, 20, 12).Count == 3, "no laser tech id: the plan as it was");
+ 
+             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
+             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index 351c90d..9a9faa4 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -33,3 +33,16 @@ energy-bound-always	Brain/Director.cs	return lastEnergyLeft <= maxLeftShare * la
+ power-first-room-ignores-spent	Brain/Director.cs	return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));	return Math.Max(0, (int)(share * turnStartEnergy));	800 of it spent
+ rare-balance-off	Brain/Tempo.cs	return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;	return true;	second copy
+ power-first-wanted-always	Brain/Director.cs	return energyIncome < maxEnergyPerMaterial * materialIncome;	return true;	stops at 2.5
++intel-candidates-ignored	Brain/Tempo.cs	|| (candidates >= 0 && candidates > s.BatchCandidatesBefore);	;	17 target candidates
++intel-warblind-stops	Brain/Tempo.cs	(spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop))	(spentEnough || s.FailedBatches >= 2 * failedBatchesStop)	do not stop the bid
++intel-warblind-never-stops	Brain/Tempo.cs	(spentEnough || (!warBlind && s.FailedBatches >= 2 * failedBatchesStop))	(!warBlind && (spentEnough || s.FailedBatches >= 2 * failedBatchesStop))	still trips
++intel-warblind-no-weapon	Brain/Tempo.cs	return war && blind && aimedWeapons > 0;	return war && blind;	needs a weapon
++intel-war-evalturns-off	Brain/Tempo.cs	return warBlind && warEvalTurns > 0 ? Math.Min(evalTurns, warEvalTurns) : evalTurns;	return evalTurns;	judged after one turn
++intel-war-cap-always	Brain/Tempo.cs	return warBlind ? Math.Max(cap, warCap) : cap;	return Math.Max(cap, warCap);	higher intel cap
++intel-candidates-not-recorded	Brain/Tempo.cs	                s.BatchCandidatesBefore = candidates;		records the candidates
++laser-allowed-without-patches	Brain/Tempo.cs	if (IsLaserType(type)) return lasersActive;	if (IsLaserType(type)) return true;	only while the laser patches
++laser-only-ignored	Brain/Tempo.cs	return !(lasersActive && lasersOnly);	return true;	no railgun
++laser-only-without-patches	Brain/Tempo.cs	return !(lasersActive && lasersOnly);	return !lasersOnly;	without the patches
++laser-fires-in-peace	Brain/Tempo.cs	return !hasDecision || war;	return true;	not in peace
++laser-research-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&& fromTurn >= 0;	waits for its turn
++laser-research-duplicate	Brain/Tempo.cs	if (!front || tech != laserTech) result.Add(tech);	result.Add(tech);	to the front, once
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 69d0dee..0a68b55 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -23,6 +23,9 @@ LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
+ GLUT_MIN = 5000     # v0.25 I11: smallest bank that counts
+ GLUT_RATIO = 2.0    # v0.25 I11: bank against the turn's energy
+ GLUT_LIMIT = 4      # v0.25 I11: most such AI-turns through T26 in a match
++BLIND_IDLE_LIMIT = 2      # v0.26 I12: most blind war AI-turns with no intel bought while the budget is under half used
++INTEL_BUDGET_SHARE = 0.1  # v0.26 I12: Director.IntelBudgetShare default
++INTEL_STOP_MIN_USE = 0.5  # v0.26 I12: Director.IntelStopMinBudgetUse default
+ IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
+ IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
+ EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
+@@ -218,6 +221,25 @@ def evaluate(rows, human="jogi", only=None):
+     spend = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("t", 99) <= 26
+              and r.get("materialStart", 0) >= GLUT_MIN and r.get("materialStart", 0) >= GLUT_RATIO * max(1, r.get("energyStart", 0))]
+     gate(res, "INFO deep glut on the director's own budget", "INFO", "%d AI-turns through T26 (after the reserve and repairs)" % len(spend))
++    # v0.26 (I12): blind at war with aimed weapons, no intel queued that turn, intel budget under half used. Match 34
++    # (v0.25.0) had 6 such AI-turns of 10 blind war turns (match 33: 9 of 18); 21.8k energy went into volleys at no target.
++    wb = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and r.get("blind") and r.get("aimedWeapons", 0) > 0]
++    idle = [r for r in wb if not any(k.startswith("intel:") or "IntelYield" in k for k in (r.get("queued") or {}))
++            and r.get("intelSpent", 0) < INTEL_STOP_MIN_USE * INTEL_BUDGET_SHARE * r.get("intelCredited", 0)]
++    idle_detail = "%d of %d blind war AI-turns (limit %d; matches 33-34 had 9 of 18, 6 of 10) %s" % (
++        len(idle), len(wb), BLIND_IDLE_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:10])
++    wars = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("war") and "intelCredited" in r]
++    i12 = "I12 blind at war and no intel bought"
++    if not [r for r in inits if build_version(r.get("build")) >= (0, 26)]:
++        gate(res, i12, "UNTESTED", "before v0.26 (this log: %s)" % idle_detail)
++    elif not wars:
++        gate(res, i12, "UNTESTED", "no war director record with the intel budget fields")
++    else:
++        gate(res, i12, "PASS" if len(idle) <= BLIND_IDLE_LIMIT else "FAIL", idle_detail)
++    lf = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
++    if lf:
++        gate(res, "INFO lasers", "INFO", "%d AI-turns with lasers (first T%s), most %d at once, %d aimed, %d fired" % (
++            len(lf), min(r.get("t", 0) for r in lf), max(r.get("lasers", 0) for r in lf), sum(r.get("aimed", 0) for r in lf), sum(r.get("fired", 0) for r in lf)))
+     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
+     if pf:
+         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
+@@ -482,6 +504,20 @@ def selftest():
+     checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + end + [base[2], base[3]], i11) == "UNTESTED"))
+     checks.append(("I11 is UNTESTED when the economy records stop before T26", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "UNTESTED"))
+     checks.append(("I11 is UNTESTED with no economy records", status([v25init, base[1], base[2], base[3]], i11) == "UNTESTED"))
++    i12 = "I12 blind at war and no intel bought"
++    v26init = dict(base[0], build="0.26.0+abc")
++    wbt = lambda t, queued, spent: dict(base[1], t=t, blind=True, queued=queued, intelSpent=spent, intelCredited=100000)
++    three = [wbt(24, {}, 1000), wbt(26, {"weapon:bui_Railgun": 2}, 1000), wbt(28, {}, 1000)]
++    tail = [base[2], base[3]]
++    checks.append(("3 blind war turns without intel FAIL I12", status([v26init] + three + tail, i12) == "FAIL"))
++    checks.append(("2 blind war turns without intel PASS I12", status([v26init] + three[:2] + tail, i12) == "PASS"))
++    checks.append(("a turn that queued an array does not count for I12", status([v26init] + three[:2] + [wbt(28, {"intel:bui_TelescopeArray": 1}, 1000)] + tail, i12) == "PASS"))
++    checks.append(("a turn that queued an intel upgrade does not count for I12", status([v26init] + three[:2] + [wbt(28, {"upgrade:upg_RadiotelescopeIntelYield1": 3}, 1000)] + tail, i12) == "PASS"))
++    checks.append(("a turn with half the intel budget used does not count for I12", status([v26init] + three[:2] + [wbt(28, {}, 5000)] + tail, i12) == "PASS"))
++    checks.append(("a sighted war turn does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), blind=False)] + tail, i12) == "PASS"))
++    checks.append(("a blind turn with no aimed weapon does not count for I12", status([v26init] + three[:2] + [dict(wbt(28, {}, 1000), aimedWeapons=0)] + tail, i12) == "PASS"))
++    checks.append(("I12 is UNTESTED before v0.26", status([v25init] + three + tail, i12) == "UNTESTED"))
++    checks.append(("I12 is UNTESTED without the intel budget fields", status([v26init, base[1]] + tail, i12) == "UNTESTED"))
+     i10 = "I10 idle energy while material-bound"
+     v24init = dict(base[0], build="0.24.0+abc")
+     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

@@ -1,0 +1,266 @@
+diff --git a/AI/Brain/Coverage.cs b/AI/Brain/Coverage.cs
+index 37efeb8..d0ed724 100644
+--- a/AI/Brain/Coverage.cs
++++ b/AI/Brain/Coverage.cs
+@@ -413,5 +413,13 @@ namespace InterplanetaryAI.Brain
+             }
+             return same.Count > 0 ? same : all; // after widening `same` is empty: every anchor
+         }
++
++        // v0.22: the plant for unpowered buildings is a water plant when every unpowered building that can take a power
++        // line stands on water. A land plant connects to an unpowered building (the game's rule), so its only anchors would
++        // be at sea. m29 T25-T27: 7 land plants given up that way after the human cut power to offshore mines.
++        public static bool WaterPlantFirst(int unpoweredLand, int unpoweredWater)
++        {
++            return unpoweredWater > 0 && unpoweredLand == 0;
++        }
+     }
+ }
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index 53e16e9..0bf221f 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -44,6 +44,8 @@ namespace InterplanetaryAI
+             public int UnpoweredWeapons = -1;   // v0.20 (council I1a): weapons without power at end of turn
+             public int SearchesOpenAtEnd = -1;  // v0.20 (council I1a): placement searches cut by the end turn
+             public int PlaceSearchesStarted;    // v0.21 (council I1a): each has one place-search terminal record
++            public int UnpoweredLand = -1, UnpoweredWater = -1; // v0.22: unpowered buildings with a free slot, by where they stand
++            public int WaterFirstPlants;        // v0.22: plants for unpowered buildings queued as water plants first
+             public int PlantsForUnpowered;
+             public int PreferredIntelAttempts;
+             public int DefensesThisTurn;
+@@ -700,6 +702,7 @@ namespace InterplanetaryAI
+             d.DefenseTurnCap = EconomyDirector.DefensesPerTurnCap(d.DesiredDefenses, d.OwnDefenses, Plugin.DefensesPerTurn.Value,
+                 Plugin.DefenseCatchUpTurns.Value, d.SlotsAtStart, d.RecentDamage > 0f);
+             d.Unpowered = core.PowerGrid.BuildingsRequiringPowerAmount;
++            CountUnpowered(core, out d.UnpoweredLand, out d.UnpoweredWater, null); // v0.22 (log)
+             d.TurnStartEnergy = core.Resources.Energy;
+             d.TurnStartMaterial = core.Resources.Material;
+             PlayerResourceHandler res = core.PlayerData.ResourceHandler;
+@@ -774,10 +777,15 @@ namespace InterplanetaryAI
+                 || (economy.NeedSlotForGoal && d.PlantsForUnpowered == 0);
+             if (needPlant && !d.FailedThisTurn.Contains("unpowered-plant"))
+             {
+-                BuildingData plant = PickLandPlant(core, d) ?? PickWaterPlant(core, d);
++                // v0.22: a water plant first when every unpowered building that can take a line stands on water.
++                int unpoweredLand, unpoweredWater;
++                CountUnpowered(core, out unpoweredLand, out unpoweredWater, null);
++                bool waterFirst = Plugin.WaterPlantForWater.Value && AnchorMedium.WaterPlantFirst(unpoweredLand, unpoweredWater);
++                BuildingData plant = waterFirst ? (PickWaterPlant(core, d) ?? PickLandPlant(core, d)) : (PickLandPlant(core, d) ?? PickWaterPlant(core, d));
+                 if (plant != null && QueueBuilding(construction, core, d, plant, "power"))
+                 {
+                     d.PlantsForUnpowered++;
++                    if (waterFirst && IsWaterOnly(plant)) d.WaterFirstPlants++;
+                     return true;
+                 }
+                 d.FailedThisTurn.Add("unpowered-plant");
+@@ -2973,6 +2981,12 @@ namespace InterplanetaryAI
+                     if (defenseCore != null && Plugin.IsSmart(defenseCore.PlayerData) && CoverageStep(__instance, data, defenseCore)) return false;
+                     return true;
+                 }
++                if (data != null && !data.defense_functionality.IsValueSet && !__instance.m_needsPowerGrid && IsWaterOnly(data) && Plugin.WaterPlantForWater.Value)
++                {
++                    // v0.22: a water plant goes next to an unpowered water building and connects to it.
++                    AICore plantCore = (AICore)s_searchCore.GetValue(__instance);
++                    if (plantCore != null && Plugin.IsSmart(plantCore.PlayerData) && WaterLinkStep(__instance, plantCore)) return false;
++                }
+                 if (data != null && Plugin.ShelterPlacement.Value && !data.defense_functionality.IsValueSet)
+                 {
+                     AICore shelterCore = (AICore)s_searchCore.GetValue(__instance);
+@@ -3065,6 +3079,42 @@ namespace InterplanetaryAI
+             }
+         }
+ 
++        // v0.22: unpowered buildings that can take a power line (the game's own test for a plant's anchors), split by where
++        // they stand; `onWater` (optional) collects the ones on water.
++        private static void CountUnpowered(AICore core, out int land, out int water, List<BaseBuilding> onWater)
++        {
++            land = 0;
++            water = 0;
++            foreach (BaseBuilding b in core.PlayerData.BuildingHandler.Buildings)
++            {
++                if (b == null || b.CurrentState == BaseBuilding.BuildingState.Ruins || b.CurrentState == BaseBuilding.BuildingState.Destroyed) continue;
++                if (!core.PowerGrid.IsBuildingRequiringPower(b) || !core.PowerGrid.HasBuildingAvailableSlots(b)) continue;
++                if (AnchorOnWater(core, b))
++                {
++                    water++;
++                    if (onWater != null) onWater.Add(b);
++                }
++                else land++;
++            }
++        }
++
++        // v0.22: one step of a water plant's search: a ring spot next to a random unpowered water building, connected to it
++        // (the game's own next-to step registers the anchor as powered). False when nothing on water needs power, or after
++        // MediumWidenAfter steps, so the v0.17 shoreline placement (or the game's random water spot) takes over.
++        private static bool WaterLinkStep(AIBuildingPlacementSearch search, AICore core)
++        {
++            PlaceSearch stat = StatOf(search);
++            if (stat != null && stat.WaterLinkSteps >= MediumWidenAfter) return false;
++            List<BaseBuilding> unpowered = new List<BaseBuilding>();
++            int land, water;
++            CountUnpowered(core, out land, out water, unpowered);
++            if (unpowered.Count == 0) return false;
++            if (stat != null) stat.WaterLinkSteps++;
++            s_searchSteps.SetValue(search, (int)s_searchSteps.GetValue(search) + 1);
++            s_placeNextTo.Invoke(search, new object[] { unpowered });
++            return true;
++        }
++
+         // The game's own step (a ring spot around a random anchor) with land anchors preferred. False when the preference
+         // changes nothing, so the game's step runs unchanged.
+         private static bool LandStep(AIBuildingPlacementSearch search, BuildingData data, AICore core)
+@@ -3092,6 +3142,7 @@ namespace InterplanetaryAI
+             public int Skipped;      // water anchors left out, summed over those steps
+             public int NoSameMedium; // steps where every anchor was on water (nothing to prefer)
+             public bool Widened;     // MediumWidenAfter steps passed: every anchor again
++            public int WaterLinkSteps; // v0.22: steps a water plant tried next to an unpowered water building
+         }
+ 
+         private static int s_placeSearchIds;
+@@ -3153,7 +3204,7 @@ namespace InterplanetaryAI
+             {
+                 Plugin.WriteDecision(new Json().Str("e", "place-search").Int("t", p.Turn).Str("ai", p.Ai).Int("searchId", p.Id).Str("building", p.Building)
+                     .Str("outcome", outcome).Int("steps", (int)s_searchSteps.GetValue(search)).Int("filtered", p.Filtered)
+-                    .Int("skippedAnchors", p.Skipped).Int("noSameMedium", p.NoSameMedium).Bool("widened", p.Widened).ToString());
++                    .Int("skippedAnchors", p.Skipped).Int("noSameMedium", p.NoSameMedium).Bool("widened", p.Widened).Int("waterLinkSteps", p.WaterLinkSteps).ToString());
+             }
+             catch (Exception e)
+             {
+@@ -3299,6 +3350,7 @@ namespace InterplanetaryAI
+                 .Int("retaliationQuiet", RetaliationOf(core.PlayerData).QuietTurns) // v0.20 (council I2)
+                 .Int("unpoweredWeapons", d.UnpoweredWeapons).Int("searchesOpenAtEnd", d.SearchesOpenAtEnd) // v0.20 (council I1a)
+                 .Int("placeSearchesStarted", d.PlaceSearchesStarted) // v0.21 (council I1a)
++                .Int("unpoweredLand", d.UnpoweredLand).Int("unpoweredWater", d.UnpoweredWater).Int("waterFirstPlants", d.WaterFirstPlants) // v0.22
+                 .Int("energyStart", d.TurnStartEnergy).Int("materialStart", d.TurnStartMaterial)
+                 .Int("energyLeft", core.Resources.Energy).Int("materialLeft", core.Resources.Material)
+                 .Num("upkeep", d.Upkeep).Int("ownDefenses", d.OwnDefenses).Int("desiredDefenses", d.DesiredDefenses).Int("defenseTurnCap", d.DefenseTurnCap)
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index f5982bf..1415dbb 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.21.0</Version>
++    <Version>0.22.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index 6dab374..09f9e54 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.21.0";
++        public const string VERSION = "0.22.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -341,6 +341,7 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<float> FreeFireMinPassing;       // v0.16.2
+         internal static ConfigEntry<bool> LateFirePulseWait;         // v0.20 (council S1)
+         internal static ConfigEntry<bool> AnchorMediumMatch;         // v0.21 (council I9)
++        internal static ConfigEntry<bool> WaterPlantForWater;        // v0.22
+         internal static ConfigEntry<float> MaterialBoundEnergyShare; // v0.16.2
+         internal static ConfigEntry<float> MaterialBoundStockShare;  // v0.16.2
+         internal static ConfigEntry<int> MaterialBoundMinEnergy;     // v0.16.2
+@@ -778,6 +779,8 @@ namespace InterplanetaryAI
+                 "v0.20 (council S1): late free fire also on pulse-wait holds when the energy actually left covers the reservation; the volley is booked like the hold it replaced, so the pulse cadence is unchanged. m25: Donnels T33 held with 8,828 left vs 5,960.");
+             AnchorMediumMatch = Config.Bind("Director", "AnchorMediumMatch", true,
+                 "v0.21 (council I9): a land-only building (solar and nuclear plants, railguns, telescopes) is placed around land anchors when any exist, instead of a random anchor that may be an offshore mine or floating plant (its ring lands in the sea). With no land anchor the game's pool is kept. m28: 73 land placements given up (118 with defenses) while the anchor pools held 15-43 offshore mines.");
++            WaterPlantForWater = Config.Bind("Director", "WaterPlantForWater", true,
++                "v0.22: when every unpowered building that can take a power line stands on water (offshore mines), the plant for it is a floating plant, placed next to one of them and connected; a land plant could only anchor at sea. m29 T25-T27: 7 land plants given up that way.");
+             MaterialBoundEnergyShare = Config.Bind("Director", "MaterialBoundEnergyShare", 0.2f,
+                 "v0.16.2: material binds when last turn left at least this share of its energy (and MaterialBoundMinEnergy) unspent while its material was spent down to MaterialBoundStockShare. Then extraction goes first and energy gains are worth nothing. 0 = off.");
+             MaterialBoundStockShare = Config.Bind("Director", "MaterialBoundStockShare", 0.1f, "v0.16.2: most material left at turn end, as a share of the turn's material, that counts as spent down.");
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index cef1f98..390d396 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -541,6 +541,12 @@ namespace InterplanetaryAI.Tests
+             Check(string.Join(",", AnchorMedium.Preferred(true, false, pool, 59, 60)) == "2", "59 of 60 steps tried: still land only");
+             Check(string.Join(",", AnchorMedium.Preferred(true, false, pool, 60, 60)) == "0,1,2,3", "60 steps without a spot: every anchor again (Gemini v0.21 #4)");
+ 
++            // v0.22: m29 T25 shape, unpowered offshore mines only.
++            Check(AnchorMedium.WaterPlantFirst(0, 5), "only offshore mines unpowered: a water plant first");
++            Check(!AnchorMedium.WaterPlantFirst(1, 5), "one unpowered land building: the land plant first (it can reach it)");
++            Check(!AnchorMedium.WaterPlantFirst(0, 0), "nothing unpowered: the land plant first (the slot rule)");
++            Check(!AnchorMedium.WaterPlantFirst(3, 0), "only land unpowered: the land plant first");
++
+             // Opening: with no free slot (a queued plant's connectors are unusable this turn), one plant, then the material waits.
+             EconOption mineT1 = new EconOption { Id = "mine", Kind = OptionKind.Producer, Energy = 300, Material = 300, MaterialGain = 100f, NeedsSlot = true };
+             EconOption solarT1 = new EconOption { Id = "solar", Kind = OptionKind.Plant, Energy = 250, Material = 400, EnergyGain = 100f };
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index 0f09d01..cc3f6fd 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -17,3 +17,6 @@ medium-no-fallback	Brain/Coverage.cs	return same.Count > 0 ? same : all;	return
+ medium-both-filtered	Brain/Coverage.cs	if (buildingOnLand && !buildingOnWater && water) continue;  // land-only building, water anchor	if (buildingOnLand && water) continue;	a building for both media keeps every anchor
+ medium-no-widen	Brain/Coverage.cs	if (triedSteps >= widenAfter) continue;	;	60 steps without a spot
+ medium-widen-early	Brain/Coverage.cs	if (triedSteps >= widenAfter) continue;	if (triedSteps + 1 >= widenAfter) continue;	59 of 60 steps tried
++waterfirst-off	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return false;	only offshore mines unpowered
++waterfirst-mixed	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredWater > 0;	one unpowered land building
++waterfirst-idle	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredLand == 0;	nothing unpowered
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 20d1865..83e4af5 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -18,6 +18,8 @@ STRIKE_EVERY = 2               # StrategySettings.StrikeEvery
+ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches 22-26 (v0.18-v0.19)
+ LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
+ WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
++LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
++STRANDED_LIMIT = 0.5 * 7 / 30.0  # v0.22 I9b: half of m29's land plants given up with only water anchors per AI-turn
+ 
+ 
+ def segments(rows):
+@@ -134,6 +136,29 @@ def evaluate(rows, human="jogi", only=None):
+     else:
+         gate(res, "I9 land placements given up per AI-turn", "UNTESTED", "before v0.21")
+ 
++    # v0.22: land plants given up with only water anchors (plants queued for unpowered offshore mines) per AI-turn.
++    # m29 (v0.21): 7 over 30 AI-turns = 0.23; predeclared 2026-11-08 before the first v0.22 match: PASS at <= half of that.
++    v22 = [r for r in dirs if "unpoweredWater" in r]
++    if v22:
++        opportunity = [r for r in v22 if r.get("unpoweredWater", 0) > 0 and r.get("unpoweredLand", 0) == 0]
++        stranded = [r for r in rows if r.get("e") == "place-search" and r.get("ai") in ais and r.get("outcome") == "gave-up"
++                    and r.get("building") in LAND_PLANTS and r.get("filtered", 0) > 0 and r.get("noSameMedium", 0) >= 0.9 * r["filtered"]]
++        rate = len(stranded) / len(v22)
++        if not opportunity and not stranded:
++            gate(res, "I9b land plants stranded at sea per AI-turn", "UNTESTED", "no AI-turn had only water buildings unpowered")
++        else:
++            gate(res, "I9b land plants stranded at sea per AI-turn", "PASS" if rate <= STRANDED_LIMIT else "FAIL",
++                 "%.2f (%d over %d AI-turns; limit %.2f; %d AI-turns with only water unpowered)" % (rate, len(stranded), len(v22), STRANDED_LIMIT, len(opportunity)))
++        links = [r for r in rows if r.get("e") == "place-search" and r.get("ai") in ais and r.get("waterLinkSteps", 0) > 0]
++        outcome = defaultdict(int)
++        for r in links:
++            outcome[r["outcome"]] += 1
++        gate(res, "INFO water plants for unpowered water buildings", "INFO",
++             "%d queued water-first; %d searches tried next to an unpowered water building %s"
++             % (sum(r.get("waterFirstPlants", 0) for r in v22), len(links), dict(outcome)))
++    else:
++        gate(res, "I9b land plants stranded at sea per AI-turn", "UNTESTED", "before v0.22")
++
+     # I2 retaliation latch: no war -> peace after a latch, per AI; opportunity = an AI that latched
+     latched_ais, flips, drops = 0, [], []
+     for ai in ais:
+@@ -360,6 +385,14 @@ def selftest():
+     i9 = "I9 land placements given up per AI-turn"
+     many = [base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_SolarPlant": 3}), base[2], base[3]]
+     checks.append(("3 solar given up in 1 AI-turn FAILs I9", status(many, i9) == "FAIL"))
++    i9b = "I9b land plants stranded at sea per AI-turn"
++    strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}
++    wet = dict(base[1], placeSearchesStarted=1, unpoweredWater=3, unpoweredLand=0)
++    checks.append(("a stranded solar plant in 1 AI-turn FAILs I9b", status([base[0], wet, base[2], base[3], strand(1)], i9b) == "FAIL"))
++    checks.append(("water unpowered and nothing stranded PASSes I9b", status([base[0], wet, base[2], base[3]], i9b) == "PASS"))
++    checks.append(("no water-only unpowered turn is UNTESTED", status([base[0], dict(wet, unpoweredWater=0), base[2], base[3]], i9b) == "UNTESTED"))
++    checks.append(("a crowded plant (not only water anchors) does not count for I9b",
++                   status([base[0], wet, base[2], base[3], dict(strand(1), noSameMedium=10)], i9b) == "PASS"))
+     checks.append(("water and defense give-ups do not count for I9",
+                    status([base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_OffshoreMine": 3, "bui_IonDefense": 4}), base[2], base[3]], i9) == "PASS"))
+     failed = [n for n, ok in checks if not ok]

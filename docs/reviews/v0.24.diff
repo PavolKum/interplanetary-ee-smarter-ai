@@ -1,0 +1,228 @@
+diff --git a/AI/Brain/Tempo.cs b/AI/Brain/Tempo.cs
+index 45a55de..ebda7bf 100644
+--- a/AI/Brain/Tempo.cs
++++ b/AI/Brain/Tempo.cs
+@@ -22,6 +22,23 @@ namespace InterplanetaryAI.Brain
+ 
+         // v0.16.1 (match 17: five Rare Material copies took every free slot at T13, no Jamming until T16, science half the
+         // human's): a temporary project other than Jamming / SSTAR must leave room for the Jamming copies still wanted.
++        // v0.24 (match 32: Corona stacked four SSTARs at T22, energy 4.9k -> 29k, material 6.0k -> 3.9k, then ended five
++        // turns with 18-19k energy unspent and bought no weapons). One more SSTAR (energy x energyFactor, material x
++        // materialFactor) is allowed only while the projected energy income stays within maxEnergyPerMaterial x the projected
++        // material income. No material income (planet dry): nothing to lose. maxEnergyPerMaterial <= 0 = off.
++        public static bool SstarAllowed(float energyIncome, float materialIncome, float energyFactor, float materialFactor, float maxEnergyPerMaterial)
++        {
++            if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;
++            return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;
++        }
++
++        // v0.24 (match 32: Corona, material-bound, left a free slot empty at T26-T28 because it was reserved for Jamming):
++        // an allowed Rare Material project takes the Jamming room while the AI is material-bound.
++        public static bool RareMaterialTakesSlot(bool allowed, bool materialBound, bool leavesJammingRoom)
++        {
++            return allowed && (materialBound || leavesJammingRoom);
++        }
++
+         public static bool TemporaryAllowed(bool jammingWanted, int jammingActive, int jammingMax, int totalFreeSlots)
+         {
+             return LeavesRoom(jammingWanted, Math.Max(0, jammingMax - jammingActive), totalFreeSlots);
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index 6ff5cd3..0963d6d 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -1888,13 +1888,16 @@ namespace InterplanetaryAI
+             bool leavesJammingAlways = SlotPolicy.LeavesRoom(researchLeft, jammingNeeded, d.ProjectSlotsFree);
+             if (!IsPermanent(p))
+             {
+-                if (p.id.Value == SstarProject) return true; // SSTAR shares the priority (Jamming into SSTAR)
++                if (p.id.Value == SstarProject) // SSTAR shares the priority (Jamming into SSTAR)
++                    return SlotPolicy.SstarAllowed(d.EnergyIncome, d.MaterialIncome, FloatValue(p.turn_yield_energy_multiplier_global, 1f),
++                        FloatValue(p.turn_yield_material_multiplier_global, 1f), Plugin.SstarMaxEnergyPerMaterial.Value); // v0.24
+                 if (p.id.Value == RareMaterialProject)
+                 {
+                     // v0.17: build-up only, ending by the war (Pavol's timing), then SSTAR; still leaves the Jamming room.
+                     int duration = p.duration != null && p.duration.IsValueSet ? p.duration.Value : 6;
+-                    if (!SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
+-                        Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound)) return false;
++                    bool allowed = SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
++                        Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound);
++                    return SlotPolicy.RareMaterialTakesSlot(allowed, d.MaterialBound, leavesJamming); // v0.24
+                 }
+                 return leavesJamming;
+             }
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index d4aec54..9a91156 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.23.0</Version>
++    <Version>0.24.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/Patches.cs b/AI/Patches.cs
+index 1364e85..8205161 100644
+--- a/AI/Patches.cs
++++ b/AI/Patches.cs
+@@ -400,7 +400,7 @@ namespace InterplanetaryAI
+             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.City)) if (IsVisibleIntact(me, b)) n++;
+             foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.Weapon)) if (IsVisibleIntact(me, b)) n++;
+             if (Plugin.PowerBuildingShare.Value > 0f) // v0.23 (Gemini v0.23 #1): power plants are strike candidates too
+-                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (IsVisibleIntact(me, b)) n++;
++                foreach (BaseBuilding b in enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy)) if (!b.IsCity && IsVisibleIntact(me, b)) n++;
+             return n;
+         }
+ 
+@@ -917,6 +917,9 @@ namespace InterplanetaryAI
+             foreach (BaseBuilding building in source)
+             {
+                 if (building == null) continue;
++                // v0.23.1 (match 31 T25): a city also yields energy, so it is in the YieldEnergy list, and a city has no hp
++                // stat (CurrentHP throws). Cities enter only through the city pass; no building is listed twice.
++                if (building.IsCity != isCity || buildings.Contains(building)) continue;
+                 BuildingIntelVisibility vis = me.IntelHandler.GetBuildingVisibility(building);
+                 float durability;
+                 bool shadow = false;
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index 25e5480..da55c96 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.23.0";
++        public const string VERSION = "0.24.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -325,6 +325,7 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<string> DefenseUpgradeIds;
+         internal static ConfigEntry<int> DefenseUpgradesPerTurn;
+         internal static ConfigEntry<float> ForwardDefenseMargin;
++        internal static ConfigEntry<float> SstarMaxEnergyPerMaterial; // v0.24
+         internal static ConfigEntry<int> RareMaterialMax;            // v0.16.1; v0.17 key RareMaterialBuildUpMax
+         internal static ConfigEntry<int> RareMaterialEndLead;        // v0.17
+         internal static ConfigEntry<bool> ShelterPlacement;          // v0.17
+@@ -538,8 +539,8 @@ namespace InterplanetaryAI
+             EnergyGlutShare = Config.Bind("Director", "EnergyGlutShare", 0.3f,
+                 "v0.11: energy counts as in glut when last turn ended with at least this share of its energy budget unspent; material gains then count fully, energy gains not at all (v0.12), energy cost at 0.25, and weapon upgrades are ranked by damage per building. 0 = off.");
+             EnergyGlutMin = Config.Bind("Director", "EnergyGlutMin", 5000, "Smallest unspent energy that counts as glut.");
+-            MaxWeapons = Config.Bind("Director", "MaxWeapons", 30,
+-                "v0.12: most aimed weapons (all but lasers and superweapons) per AI. The game's trajectory search is time-bound: v0.11.1 aimed 2-15 of ~50 at the human. Surplus goes to weapon upgrades. 0 = no cap.");
++            MaxWeapons = Config.Bind("Director", "MaxWeapons", 45,
++                "v0.24: 45 (was 30). Matches 31-32: three AIs sat at exactly 30 aimed weapons with energy and material unspent while the human held 25-30 defenses. v0.12: most aimed weapons (all but lasers and superweapons) per AI. The game's trajectory search is time-bound: v0.11.1 aimed 2-15 of ~50 at the human. Surplus goes to weapon upgrades. 0 = no cap.");
+             MaterialHorizonTurn = Config.Bind("Director", "MaterialHorizonTurn", 45,
+                 "v0.12: the planet's remaining material is budgeted to last until this turn. Energy income above EnergySaturation x what that material can use is not built. v0.11.1 AIs ran their planets dry at T26-27, the human at T38.");
+             EnergySaturation = Config.Bind("Director", "EnergySaturation", 0f,
+@@ -747,6 +748,8 @@ namespace InterplanetaryAI
+                 "v0.16 item 6: once enemy fire has landed, the defense reserve asks for the largest volley seen so far x the share of impacts a defense could meet x the live roll cost x this margin (bounded by DefenseHardCapShare). The T26 estimator asked 1,250 E one phase before an 83-impact volley. 0 = off.");
+             // ---- v0.16.1 (match 17, docs/playtests/2026-11-01-v0.16.md) ----
+             // v0.17: new key (the old RareMaterialMax = 1 in existing config files would otherwise keep the v0.16.1 cap).
++            SstarMaxEnergyPerMaterial = Config.Bind("Director", "SstarMaxEnergyPerMaterial", 2.5f,
++                "v0.24: another SSTAR (energy x1.3, material x0.9) is queued only while the projected energy income stays within this many times the projected material income. Match 32: four at once left 29k energy against 3.9k material and 18-19k energy unspent for five turns. 0 = off.");
+             RareMaterialMax = Config.Bind("Director", "RareMaterialBuildUpMax", 2,
+                 "v0.17: most simultaneous Rare Material Synthesis projects (material x1.3, energy x0.95, planet cost x1.3 each, 6 turns) during the build-up; none may start that would run past the war turn minus RareMaterialEndLead, and none once the war has started (then SSTAR). Pavol stacked two T16-T21 in match 20 (x1.69 material). Match 17 bought 5 at T13 (took the Jamming slots; the Jamming room rule still applies).");
+             RareMaterialEndLead = Config.Bind("Director", "RareMaterialEndLead", 0,
+@@ -817,6 +820,12 @@ namespace InterplanetaryAI
+                 if (WarFallbackTurn.Value == 20) { WarFallbackTurn.Value = 17; Log.LogInfo("WarFallbackTurn: 20 -> 17 (once)."); }
+                 migrated.Value = "0.23";
+             }
++            if (migrated.Value == "0.23")
++            {
++                // v0.24: the unchanged default moves once.
++                if (MaxWeapons.Value == 30) { MaxWeapons.Value = 45; Log.LogInfo("MaxWeapons: 30 -> 45 (once)."); }
++                migrated.Value = "0.24";
++            }
+ 
+             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
+                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index e8140b6..202c0e1 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -1655,6 +1655,18 @@ namespace InterplanetaryAI.Tests
+             Check(!SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 20, 3, false), "endLead 3: T12 + 6 = T18 > T17");
+             Check(SlotPolicy.RareMaterialAllowed(0, 2, 11, 6, 20, 3, false), "endLead 3: T11 + 6 = T17 is fine");
+             Check(!SlotPolicy.RareMaterialAllowed(0, 0, 5, 6, 20, 0, false), "max 0: off");
++            // v0.24: SSTAR balance guard (match 32, Corona at T21: 4890 energy, 5960 material; ratio 2.5).
++            Check(SlotPolicy.SstarAllowed(4890f, 5960f, 1.3f, 0.9f, 2.5f), "first SSTAR: 6357 against 5364 material");
++            Check(SlotPolicy.SstarAllowed(8264f, 4828f, 1.3f, 0.9f, 2.5f), "third SSTAR: 10743 against 4345, ratio 2.47");
++            Check(!SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 2.5f), "fourth SSTAR: 13966 against 3910, ratio 3.57: no");
++            Check(SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 0f), "guard off: allowed");
++            Check(SlotPolicy.SstarAllowed(30000f, 0f, 1.3f, 0.9f, 2.5f), "planet dry, no material income: nothing to lose");
++            Check(!SlotPolicy.SstarAllowed(29401f, 3910f, 1.3f, 0.9f, 2.5f), "Corona at T24: no more");
++            // v0.24: Rare Material takes the Jamming room only when material-bound.
++            Check(SlotPolicy.RareMaterialTakesSlot(true, true, false), "material-bound: takes the reserved slot (m32 Corona T26)");
++            Check(!SlotPolicy.RareMaterialTakesSlot(true, false, false), "not material-bound: the Jamming room stays");
++            Check(SlotPolicy.RareMaterialTakesSlot(true, false, true), "room left for Jamming: fine");
++            Check(!SlotPolicy.RareMaterialTakesSlot(false, true, true), "not allowed (cap or timing): never");
+             // v0.23: material-bound overrides the timing rule and the war cutoff, never the cap.
+             Check(SlotPolicy.RareMaterialAllowed(0, 2, 23, 6, 17, 0, true, true), "material-bound at T23 in war: allowed (m30 Pris)");
+             Check(SlotPolicy.RareMaterialAllowed(0, 2, 12, 6, 17, 0, false, true), "material-bound at T12 with war at T17: allowed");
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index f569673..564df58 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -24,3 +24,7 @@ power-draw-off	Brain/Memory.cs	if (preferPower && power >= 0) return power;	;	th
+ power-as-weapon	Brain/Memory.cs	return c.IsCity ? 0 : c.IsPower ? 2 : 1;	return c.IsCity ? 0 : 1;	the weapon draw still picks the weapon
+ kind-draw-order	Brain/Memory.cs	if (draw < powerShare) return 2;	if (draw < powerShare) return 1;	share draw
+ rare-bound-off	Brain/Tempo.cs	if (materialBound) return true;	;	material-bound at T23 in war
++sstar-guard-off	Brain/Tempo.cs	return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;	return true;	fourth SSTAR
++sstar-dry-blocks	Brain/Tempo.cs	if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;	if (maxEnergyPerMaterial <= 0f) return true;	planet dry
++rare-slot-ignores-bound	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return allowed && leavesJammingRoom;	takes the reserved slot
++rare-slot-ignores-allowed	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return materialBound || leavesJammingRoom;	not allowed (cap or timing)
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 46ac510..2af1a5e 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -20,6 +20,8 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
+ LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
+ WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
+ LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
++IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
++IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
+ EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
+ EARLY_WAR_TARGET = 110.0   # predeclared 2026-11-11: +25% on the baseline
+ STRANDED_LIMIT = 1  # v0.22 I9b (Gemini v0.22 #5): land plants given up with only water anchors, per match (m29: 7)
+@@ -183,6 +185,23 @@ def evaluate(rows, human="jogi", only=None):
+     else:
+         gate(res, "I8 weapons aimed at the human by T26", "PASS" if aimed >= EARLY_WAR_TARGET else "FAIL",
+              "%.0f per AI (target %.0f, baseline %.0f); first volley at the human T%d" % (aimed, EARLY_WAR_TARGET, EARLY_WAR_BASELINE, first))
++    # v0.24 (I10): energy left idle while material-bound. A director record counts when it is material-bound and ends the
++    # turn with IDLE_BOUND_ENERGY or more unspent. Baseline: match 32 had 5 (Corona T24-T28), match 31 had 0.
++    # Predeclared 2026-11-14 before the first v0.24 match.
++    v24 = [r for r in inits if build_version(r.get("build")) >= (0, 24)]
++    idle = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("materialBound")
++            and r.get("energyLeft", 0) >= IDLE_BOUND_ENERGY]
++    idle_detail = "%d AI-turns (limit %d; match 32 had 5) %s" % (len(idle), IDLE_BOUND_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in idle][:8])
++    if not v24:
++        gate(res, "I10 idle energy while material-bound", "UNTESTED", "before v0.24 (this log: %s)" % idle_detail)
++    else:
++        gate(res, "I10 idle energy while material-bound", "PASS" if len(idle) <= IDLE_BOUND_LIMIT else "FAIL", idle_detail)
++    peak = {}
++    for r in rows:
++        if r.get("e") == "director" and r.get("ai") in ais:
++            peak[r["ai"]] = max(peak.get(r["ai"], 0), r.get("aimedWeapons", 0))
++    if peak:
++        gate(res, "INFO peak aimed weapons per AI", "INFO", "%s (cap 30 to v0.23, 45 from v0.24)" % dict(sorted(peak.items())))
+     strikes = [r for r in rows if r.get("e") == "strike" and r.get("ai") in ais]
+     if strikes:
+         kinds = defaultdict(int)
+@@ -425,6 +444,13 @@ def selftest():
+     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
+     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
+     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
++    i10 = "I10 idle energy while material-bound"
++    v24init = dict(base[0], build="0.24.0+abc")
++    bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)
++    checks.append(("3 idle material-bound turns FAIL I10", status([v24init, bound(12, 18000), bound(13, 19000), bound(14, 12000), base[2], base[3]], i10) == "FAIL"))
++    checks.append(("2 idle material-bound turns PASS I10", status([v24init, bound(12, 18000), bound(13, 19000), bound(14, 9000), base[2], base[3]], i10) == "PASS"))
++    checks.append(("idle energy when not material-bound does not count", status([v24init, dict(bound(12, 18000), materialBound=False), dict(bound(13, 18000), materialBound=False), dict(bound(14, 18000), materialBound=False), base[2], base[3]], i10) == "PASS"))
++    checks.append(("I10 is UNTESTED before v0.24", status([base[0], bound(12, 18000), bound(13, 19000), bound(14, 12000), base[2], base[3]], i10) == "UNTESTED"))
+     i9b = "I9b land plants stranded at sea"
+     strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}
+     wet = dict(base[1], placeSearchesStarted=1, unpoweredWater=3, unpoweredLand=0)

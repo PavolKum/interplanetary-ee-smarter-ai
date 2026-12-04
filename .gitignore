@@ -14,3 +14,4 @@ docs/ruleset/
 docs/original-mechanics.md
 **/*.err
 release/
+docs/reviews/**/*.err

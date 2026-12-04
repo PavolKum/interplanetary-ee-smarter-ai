@@ -1,0 +1,2 @@
+I’ll trace the live firing path against the decompiled game first, then check the intel, research, gates, and migration changes. I’ll treat the unit tests as evidence only for the pure policy code.
+The laser path does reach the game’s laser-targeting branch; the critical issue I’m checking now is whether its hold-fire energy reservation survives long enough to pay for those shots. I’ve also found that moving laser research to the front does not necessarily move the current queue.

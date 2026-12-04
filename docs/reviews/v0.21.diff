@@ -1,0 +1,392 @@
+diff --git a/AI/Brain/Coverage.cs b/AI/Brain/Coverage.cs
+index b1f1aca..fc66950 100644
+--- a/AI/Brain/Coverage.cs
++++ b/AI/Brain/Coverage.cs
+@@ -385,4 +385,29 @@ namespace InterplanetaryAI.Brain
+             return step >= Math.Max(0, coveredSteps);
+         }
+     }
++
++    // v0.21 (council I9): the placement search picks a random anchor (a building with a free power slot, or one that
++    // needs power when a plant is placed) and tries a spot on a ring around it. A land-only building on a ring around a
++    // water-only anchor lands in the sea and is refused; match 28's Smarter AIs had 15-43 offshore mines and 17-28
++    // floating plants in the anchor pool, and gave up 73 land non-defense placements (solar 28, nuclear 26, railgun 10,
++    // telescope 9; 118 with the defenses).
++    // Prefer anchors on the building's own medium; when none exists, keep every anchor (the game's behaviour), so a
++    // coastal anchor can still be tried and nothing that placed before can stop placing.
++    public static class AnchorMedium
++    {
++        public static List<int> Preferred(bool buildingOnLand, bool buildingOnWater, IList<bool> anchorWaterOnly)
++        {
++            List<int> all = new List<int>();
++            List<int> same = new List<int>();
++            for (int i = 0; i < anchorWaterOnly.Count; i++)
++            {
++                all.Add(i);
++                bool water = anchorWaterOnly[i];
++                if (buildingOnLand && !buildingOnWater && water) continue;  // land-only building, water anchor
++                if (buildingOnWater && !buildingOnLand && !water) continue; // water-only building, land anchor
++                same.Add(i);
++            }
++            return same.Count > 0 ? same : all;
++        }
++    }
+ }
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index 8c847e5..2388235 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -43,6 +43,7 @@ namespace InterplanetaryAI
+             public int Unpowered;
+             public int UnpoweredWeapons = -1;   // v0.20 (council I1a): weapons without power at end of turn
+             public int SearchesOpenAtEnd = -1;  // v0.20 (council I1a): placement searches cut by the end turn
++            public int PlaceSearchesStarted;    // v0.21 (council I1a): each has one place-search terminal record
+             public int PlantsForUnpowered;
+             public int PreferredIntelAttempts;
+             public int DefensesThisTurn;
+@@ -265,6 +266,7 @@ namespace InterplanetaryAI
+             s_states.Clear();
+             s_coverage.Clear();
+             s_memory.Clear();
++            s_placeSearches.Clear(); // v0.21
+             LoadDefenseCounters();
+         }
+ 
+@@ -2850,6 +2852,7 @@ namespace InterplanetaryAI
+                     if (b != null && b.CurrentState == BaseBuilding.BuildingState.Normal) anchors.Add(b);
+                 }
+             }
++            anchors = SameMedium(data, anchors, StatOf(search)); // v0.21 (council I9): land buildings around land anchors
+             if (anchors.Count == 0) return false; // native: a random spot
+ 
+             s_shelterSteps[search] = ++steps;
+@@ -2975,6 +2978,13 @@ namespace InterplanetaryAI
+                     AICore shelterCore = (AICore)s_searchCore.GetValue(__instance);
+                     if (shelterCore != null && Plugin.IsSmart(shelterCore.PlayerData) && ShelterStep(__instance, data, shelterCore)) return false;
+                 }
++                if (data != null && !data.defense_functionality.IsValueSet && IsLandOnly(data))
++                {
++                    // v0.21 (council I9): the game's own step for a land-only building, with land anchors preferred.
++                    AICore landCore = (AICore)s_searchCore.GetValue(__instance);
++                    if (landCore != null && Plugin.IsSmart(landCore.PlayerData) && LandStep(__instance, data, landCore)) return false;
++                    return true;
++                }
+                 if (data == null || !IsWaterOnly(data)) return true;
+                 AICore core = (AICore)s_searchCore.GetValue(__instance);
+                 if (core == null || !Plugin.IsSmart(core.PlayerData)) return true;
+@@ -3005,6 +3015,130 @@ namespace InterplanetaryAI
+             }
+         }
+ 
++        // ---- v0.21 (council I9): land anchors for land buildings; (I1a) one terminal record per placement search ----
++
++        private static bool IsLandOnly(BuildingData data)
++        {
++            bool water = data.buildable_on_water.IsValueSet && data.buildable_on_water.Value;
++            bool land = data.buildable_on_land.IsValueSet && data.buildable_on_land.Value;
++            return land && !water;
++        }
++
++        // The anchors on a land-only building's own medium when any exist (AnchorMedium.Preferred); every other building,
++        // and AnchorMediumMatch = false, keeps the list unchanged (v0.17 puts water buildings on the land base's shoreline).
++        private static List<BaseBuilding> SameMedium(BuildingData data, List<BaseBuilding> anchors, PlaceSearch stat)
++        {
++            if (!Plugin.AnchorMediumMatch.Value || anchors.Count == 0 || !IsLandOnly(data)) return anchors;
++            List<bool> waterOnly = new List<bool>(anchors.Count);
++            foreach (BaseBuilding b in anchors) waterOnly.Add(b != null && b.BuildingData != null && IsWaterOnly(b.BuildingData));
++            List<int> keep = AnchorMedium.Preferred(true, false, waterOnly);
++            if (stat != null)
++            {
++                stat.Filtered++;
++                stat.Skipped += anchors.Count - keep.Count;
++                if (!waterOnly.Contains(false)) stat.NoSameMedium++; // every anchor was water: the game's pool is kept
++            }
++            if (keep.Count == anchors.Count) return anchors;
++            List<BaseBuilding> kept = new List<BaseBuilding>(keep.Count);
++            foreach (int i in keep) kept.Add(anchors[i]);
++            return kept;
++        }
++
++        // The game's own step (a ring spot around a random anchor) with land anchors preferred. False when the preference
++        // changes nothing, so the game's step runs unchanged.
++        private static bool LandStep(AIBuildingPlacementSearch search, BuildingData data, AICore core)
++        {
++            if (!Plugin.AnchorMediumMatch.Value) return false;
++            List<BaseBuilding> all = core.PlayerData.BuildingHandler.Buildings;
++            if (all.Count == 0) return false;
++            List<BaseBuilding> anchors = new List<BaseBuilding>();
++            (search.m_needsPowerGrid ? s_findWithPower : s_findNeedPower).Invoke(search, new object[] { all, anchors });
++            if (anchors.Count == 0) return false; // the game: a random spot
++            List<BaseBuilding> kept = SameMedium(data, anchors, StatOf(search));
++            if (kept.Count == anchors.Count) return false;
++            s_searchSteps.SetValue(search, (int)s_searchSteps.GetValue(search) + 1); // the game's step counts itself
++            s_placeNextTo.Invoke(search, new object[] { kept });
++            return true;
++        }
++
++        internal sealed class PlaceSearch
++        {
++            public readonly int Id = ++s_placeSearchIds;
++            public string Building;
++            public string Ai;
++            public int Turn;
++            public int Filtered;     // steps the medium preference ran
++            public int Skipped;      // water anchors left out, summed over those steps
++            public int NoSameMedium; // steps where every anchor was on water (nothing to prefer)
++        }
++
++        private static int s_placeSearchIds;
++        private static readonly Dictionary<AIBuildingPlacementSearch, PlaceSearch> s_placeSearches = new Dictionary<AIBuildingPlacementSearch, PlaceSearch>();
++
++        private static PlaceSearch StatOf(AIBuildingPlacementSearch search)
++        {
++            PlaceSearch p;
++            return search != null && s_placeSearches.TryGetValue(search, out p) ? p : null;
++        }
++
++        // Postfix on AIBuildingPlacementFinder.StartSearch (both finders: the construction queue's and resource
++        // construction's): a Smarter AI's search is tracked until it is placed, given up, or stopped at the end of the turn.
++        private static void StartSearchPostfix(AIBuildingPlacementSearch __result)
++        {
++            if (!Plugin.Active || !Plugin.DirectorEnabled.Value || __result == null) return;
++            try
++            {
++                AICore core = (AICore)s_searchCore.GetValue(__result);
++                if (core == null || !Plugin.IsSmart(core.PlayerData)) return;
++                BuildingData data = (BuildingData)s_searchBuilding.GetValue(__result);
++                s_placeSearches[__result] = new PlaceSearch { Building = data != null ? data.id.Value : "?", Ai = core.PlayerData.UserNickName, Turn = GameManager.CurrentTurn };
++                StateOf(core.PlayerData).PlaceSearchesStarted++;
++            }
++            catch (Exception e)
++            {
++                ReportOnce("place-search-start", e);
++            }
++        }
++
++        // Postfix on AIBuildingPlacementSearch.Success (the finder calls it in the update that completes the search).
++        private static void SearchSuccessPostfix(AIBuildingPlacementSearch __instance)
++        {
++            LogPlaceSearch(__instance, "placed");
++        }
++
++        // Prefix on AIBuildingPlacementFinder.StopAllSearches (each finder's EndTurn): what is still open is cut here.
++        private static void StopAllSearchesPrefix(AIBuildingPlacementFinder __instance)
++        {
++            if (s_placeSearches.Count == 0) return;
++            try
++            {
++                List<AIBuildingPlacementSearch> searches = s_finderSearches.GetValue(__instance) as List<AIBuildingPlacementSearch>;
++                if (searches == null) return;
++                foreach (AIBuildingPlacementSearch search in searches) LogPlaceSearch(search, search.IsComplete ? "placed" : "open");
++            }
++            catch (Exception e)
++            {
++                ReportOnce("place-search-stop", e);
++            }
++        }
++
++        private static void LogPlaceSearch(AIBuildingPlacementSearch search, string outcome)
++        {
++            PlaceSearch p;
++            if (search == null || !s_placeSearches.TryGetValue(search, out p)) return;
++            s_placeSearches.Remove(search); // exactly one terminal record per search
++            try
++            {
++                Plugin.WriteDecision(new Json().Str("e", "place-search").Int("t", p.Turn).Str("ai", p.Ai).Int("searchId", p.Id).Str("building", p.Building)
++                    .Str("outcome", outcome).Int("steps", (int)s_searchSteps.GetValue(search)).Int("filtered", p.Filtered)
++                    .Int("skippedAnchors", p.Skipped).Int("noSameMedium", p.NoSameMedium).ToString());
++            }
++            catch (Exception e)
++            {
++                ReportOnce("place-search-log", e);
++            }
++        }
++
+         // Prefix on AIBuildingPlacementFinder.Update: give up on a placement after a step cap instead of
+         // searching until the turn ends, and give the construction queue its budget back.
+         private static void FinderUpdatePrefix(AIBuildingPlacementFinder __instance)
+@@ -3022,6 +3156,7 @@ namespace InterplanetaryAI
+                     AICore core = (AICore)s_searchCore.GetValue(search);
+                     if (core == null || !Plugin.IsSmart(core.PlayerData)) continue;
+                     searches.RemoveAt(i);
++                    LogPlaceSearch(search, "gave-up"); // v0.21 (council I1a)
+                     Abandon(core, __instance, (BuildingData)s_searchBuilding.GetValue(search));
+                 }
+             }
+@@ -3141,6 +3276,7 @@ namespace InterplanetaryAI
+                 .Bool("retaliationLatched", RetaliationOf(core.PlayerData).Latched).Int("retaliationLatchTurn", RetaliationOf(core.PlayerData).LatchTurn)
+                 .Int("retaliationQuiet", RetaliationOf(core.PlayerData).QuietTurns) // v0.20 (council I2)
+                 .Int("unpoweredWeapons", d.UnpoweredWeapons).Int("searchesOpenAtEnd", d.SearchesOpenAtEnd) // v0.20 (council I1a)
++                .Int("placeSearchesStarted", d.PlaceSearchesStarted) // v0.21 (council I1a)
+                 .Int("energyStart", d.TurnStartEnergy).Int("materialStart", d.TurnStartMaterial)
+                 .Int("energyLeft", core.Resources.Energy).Int("materialLeft", core.Resources.Material)
+                 .Num("upkeep", d.Upkeep).Int("ownDefenses", d.OwnDefenses).Int("desiredDefenses", d.DesiredDefenses).Int("defenseTurnCap", d.DefenseTurnCap)
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index f0aeda4..f5982bf 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.20.0</Version>
++    <Version>0.21.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index 1706d54..6dab374 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.20.0";
++        public const string VERSION = "0.21.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -340,6 +340,7 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<bool> FreeFire;                  // v0.16.2
+         internal static ConfigEntry<float> FreeFireMinPassing;       // v0.16.2
+         internal static ConfigEntry<bool> LateFirePulseWait;         // v0.20 (council S1)
++        internal static ConfigEntry<bool> AnchorMediumMatch;         // v0.21 (council I9)
+         internal static ConfigEntry<float> MaterialBoundEnergyShare; // v0.16.2
+         internal static ConfigEntry<float> MaterialBoundStockShare;  // v0.16.2
+         internal static ConfigEntry<int> MaterialBoundMinEnergy;     // v0.16.2
+@@ -775,6 +776,8 @@ namespace InterplanetaryAI
+             FreeFireMinPassing = Config.Bind("Strategy", "FreeFireMinPassing", 4f, "v0.16.2: fewest expected shots through the commit's defenses for free fire.");
+             LateFirePulseWait = Config.Bind("Strategy", "LateFirePulseWait", true,
+                 "v0.20 (council S1): late free fire also on pulse-wait holds when the energy actually left covers the reservation; the volley is booked like the hold it replaced, so the pulse cadence is unchanged. m25: Donnels T33 held with 8,828 left vs 5,960.");
++            AnchorMediumMatch = Config.Bind("Director", "AnchorMediumMatch", true,
++                "v0.21 (council I9): a land-only building (solar and nuclear plants, railguns, telescopes) is placed around land anchors when any exist, instead of a random anchor that may be an offshore mine or floating plant (its ring lands in the sea). With no land anchor the game's pool is kept. m28: 73 land placements given up (118 with defenses) while the anchor pools held 15-43 offshore mines.");
+             MaterialBoundEnergyShare = Config.Bind("Director", "MaterialBoundEnergyShare", 0.2f,
+                 "v0.16.2: material binds when last turn left at least this share of its energy (and MaterialBoundMinEnergy) unspent while its material was spent down to MaterialBoundStockShare. Then extraction goes first and energy gains are worth nothing. 0 = off.");
+             MaterialBoundStockShare = Config.Bind("Director", "MaterialBoundStockShare", 0.1f, "v0.16.2: most material left at turn end, as a share of the turn's material, that counts as spent down.");
+@@ -838,6 +841,10 @@ namespace InterplanetaryAI
+             patched += TryPatch(typeof(AIDefenseConstruction), "TryConstructDefense", "TryConstructDefensePrefix", null, typeof(EconomyPatches));
+             patched += TryPatch(typeof(AIBuildingPlacementSearch), "step", "SearchStepPrefix", null, typeof(DirectorPatches));
+             patched += TryPatch(typeof(AIBuildingPlacementFinder), "Update", "FinderUpdatePrefix", null, typeof(DirectorPatches));
++            // v0.21 (council I1a): one place-search record per Smarter-AI placement search (start, then placed / gave-up / open)
++            patched += TryPatch(typeof(AIBuildingPlacementFinder), "StartSearch", null, "StartSearchPostfix", typeof(DirectorPatches));
++            patched += TryPatch(typeof(AIBuildingPlacementSearch), "Success", null, "SearchSuccessPostfix", typeof(DirectorPatches));
++            patched += TryPatch(typeof(AIBuildingPlacementFinder), "StopAllSearches", "StopAllSearchesPrefix", null, typeof(DirectorPatches));
+             patched += TryPatch(typeof(PlayerDefenseHandler), "IsHitIntercepted", "BeforeIntercept", "AfterIntercept", typeof(LedgerPatches));
+             // Terra v0.17.1 #1: the laser patches have no owner check (transpiled bans), so they would change the original
+             // AIs too; they install only when every level runs the Smarter AI.
+@@ -846,7 +853,7 @@ namespace InterplanetaryAI
+             int laserPatches = EnableLasers.Value && everyLevelSmart ? LaserPatches.Install(new Harmony(GUID + ".lasers")) : 0;
+             int guards = TurnGuard.Install(m_harmony); // v0.17
+             int aimWatch = AimWatch.Install(m_harmony); // v0.18
+-            Log.LogInfo(NAME + " " + VERSION + " loaded; " + patched + " of 16 hooks patched; turn guard " + guards + " of 9; aim watch " + aimWatch + " of 1. Director " + (DirectorEnabled.Value ? "on" : "off")
++            Log.LogInfo(NAME + " " + VERSION + " loaded; " + patched + " of 19 hooks patched; turn guard " + guards + " of 9; aim watch " + aimWatch + " of 1. Director " + (DirectorEnabled.Value ? "on" : "off")
+                 + ", war from turn " + WarFromTurn.Value + ". Accuracy by level: " + AccuracyByLevel.Value
+                 + "; research plan " + ResearchPlanIds.Count + " techs; superweapons " + Superweapons.Value
+                 + "; lasers " + (EnableLasers.Value ? laserPatches + " of 5 patches" : "off"));
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index 8636d56..a0f0fbe 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -529,6 +529,16 @@ namespace InterplanetaryAI.Tests
+             Check(!PlacementBackoff.Throttled(small, "off", 15), "2 failures do not start a backoff");
+             Check(PlacementBackoff.Next(none, new Dictionary<string, int> { { "off", 6 } }, none, 14, 0).Count == 0, "turns 0 = off");
+ 
++            // v0.21 (council I9): anchors on the building's own medium. Match 28 shape: a land solar plant whose anchor pool
++            // is mostly offshore mines (water-only) and one land building.
++            var pool = new List<bool> { true, true, false, true };
++            Check(string.Join(",", AnchorMedium.Preferred(true, false, pool)) == "2", "land-only building: only the land anchor; got " + string.Join(",", AnchorMedium.Preferred(true, false, pool)));
++            Check(string.Join(",", AnchorMedium.Preferred(false, true, pool)) == "0,1,3", "water-only building: only the water anchors");
++            Check(string.Join(",", AnchorMedium.Preferred(true, true, pool)) == "0,1,2,3", "a building for both media keeps every anchor");
++            var allWater = new List<bool> { true, true };
++            Check(string.Join(",", AnchorMedium.Preferred(true, false, allWater)) == "0,1", "no land anchor: every anchor is kept (the game's behaviour, coastal spots)");
++            Check(AnchorMedium.Preferred(true, false, new List<bool>()).Count == 0, "no anchors: none");
++
+             // Opening: with no free slot (a queued plant's connectors are unusable this turn), one plant, then the material waits.
+             EconOption mineT1 = new EconOption { Id = "mine", Kind = OptionKind.Producer, Energy = 300, Material = 300, MaterialGain = 100f, NeedsSlot = true };
+             EconOption solarT1 = new EconOption { Id = "solar", Kind = OptionKind.Plant, Energy = 250, Material = 400, EnergyGain = 100f };
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index 3e90eb4..9542502 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -11,3 +11,7 @@ material-guard-off	Brain/Strategy.cs	if (materialLeft < Math.Max(0, releasedMate
+ lff-reason-guard	Brain/Strategy.cs	if (!energyHold && !(pulseHold && allowPulseWait)) return "reason:" + d.Reason;	;	pulse path off
+ latch-carry-off	Brain/Director.cs	if (war && !s.Latched && turn >= latchFromTurn)	if (false)	Eddie m24
+ schedule-touches	Brain/Director.cs	if (turn >= warFromTurn) return true;	if (turn >= warFromTurn) { RetaliationWar(retaliation, turn, recentDamage, damageTrigger, latchFromTurn, quietTurns); return true; }	after the scheduled war turn
++medium-land-off	Brain/Coverage.cs	if (buildingOnLand && !buildingOnWater && water) continue;  // land-only building, water anchor	;	land-only building: only the land anchor
++medium-water-off	Brain/Coverage.cs	if (buildingOnWater && !buildingOnLand && !water) continue; // water-only building, land anchor	;	water-only building: only the water anchors
++medium-no-fallback	Brain/Coverage.cs	return same.Count > 0 ? same : all;	return same;	no land anchor: every anchor is kept
++medium-both-filtered	Brain/Coverage.cs	if (buildingOnLand && !buildingOnWater && water) continue;  // land-only building, water anchor	if (buildingOnLand && water) continue;	a building for both media keeps every anchor
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 5ac15c5..117a52a 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -16,6 +16,8 @@ DO_NO_HARM = {"wait_mean": 10.0, "wait_max": 45.0, "human_first": 0.85, "shortfa
+               "collapse": 0.20}
+ STRIKE_EVERY = 2               # StrategySettings.StrikeEvery
+ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches 22-26 (v0.18-v0.19)
++LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
++WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
+ 
+ 
+ def segments(rows):
+@@ -88,8 +90,38 @@ def evaluate(rows, human="jogi", only=None):
+     gate(res, "I1a director fields", "UNTESTED" if not dirs else ("PASS" if len(wired) == len(dirs) else "FAIL"),
+          "%d/%d director records with unpoweredWeapons, searchesOpenAtEnd, retaliationLatched" % (len(wired), len(dirs)))
+ 
+-    gate(res, "I1a every placement search terminal", "UNTESTED",
+-         "generic placement searches have no start record yet (only searchesOpenAtEnd); planned for v0.21")
++    # v0.21: every started search (director placeSearchesStarted, per AI and turn) has exactly one place-search record.
++    counted = [r for r in dirs if "placeSearchesStarted" in r]
++    if counted:
++        places = [r for r in rows if r.get("e") == "place-search" and r.get("ai") in ais]
++        ids = [r.get("searchId") for r in places]
++        per = defaultdict(int)
++        for r in places:
++            per[(r["ai"], r["t"])] += 1
++        bad = ["%s T%d %d vs %d" % (r["ai"], r["t"], r["placeSearchesStarted"], per[(r["ai"], r["t"])])
++               for r in counted if r["placeSearchesStarted"] != per[(r["ai"], r["t"])]]
++        dup = len(ids) - len(set(ids))
++        gate(res, "I1a every placement search terminal", "PASS" if not bad and not dup else "FAIL",
++             "%d searches over %d director records; mismatched AI-turns %d %s; duplicate ids %d" % (len(places), len(counted), len(bad), bad[:3], dup))
++    else:
++        gate(res, "I1a every placement search terminal", "UNTESTED", "no director record carries placeSearchesStarted (before v0.21)")
++
++    # v0.21 (council I9): land placements given up per AI-turn must not rise above matches 27-28 (114 / 159 = 0.72; defenses
++    # and the water-only types are excluded). Predeclared 2026-11-08 before the first v0.21 match.
++    if counted:
++        given = sum(v for r in counted for k, v in (r.get("placementFailures") or {}).items() if k not in WATER_ONLY and "Defense" not in k)
++        rate = given / len(counted)
++        gate(res, "I9 land placements given up per AI-turn", "PASS" if rate <= LAND_GIVEUP_BASELINE else "FAIL",
++             "%.2f (%d over %d AI-turns; baseline %.2f)" % (rate, given, len(counted), LAND_GIVEUP_BASELINE))
++        land = [r for r in rows if r.get("e") == "place-search" and r.get("ai") in ais and r.get("filtered", 0) > 0]
++        outcome = defaultdict(int)
++        for r in land:
++            outcome[r["outcome"]] += 1
++        gate(res, "INFO land searches with the medium preference", "INFO",
++             "%d searches %s; water anchors skipped %d; steps with only water anchors %d"
++             % (len(land), dict(outcome), sum(r.get("skippedAnchors", 0) for r in land), sum(r.get("noSameMedium", 0) for r in land)))
++    else:
++        gate(res, "I9 land placements given up per AI-turn", "UNTESTED", "before v0.21")
+ 
+     # I2 retaliation latch: no war -> peace after a latch, per AI; opportunity = an AI that latched
+     latched_ais, flips, drops = 0, [], []
+@@ -303,6 +335,18 @@ def selftest():
+     checks.append(("shortfall on a non-collapse turn FAILs DNH", status(short, sf) == "FAIL"))
+     crash = [base[0], dict(base[1], reserveShortfall=50), dict(base[1], t=11), base[2], base[3], eco(11, 100), eco(12, 70)]
+     checks.append(("shortfall on a collapse turn is excluded", status(crash, sf) == "PASS"))
++    term = "I1a every placement search terminal"
++    ps = lambda i, out: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": out, "filtered": 1}
++    two = [base[0], dict(base[1], placeSearchesStarted=2), base[2], base[3], ps(1, "placed"), ps(2, "gave-up")]
++    checks.append(("2 started, 2 terminal: placement PASS", status(two, term) == "PASS"))
++    checks.append(("2 started, 1 terminal: placement FAILs", status(two[:-1], term) == "FAIL"))
++    checks.append(("a duplicate terminal FAILs", status(two[:-1] + [ps(1, "open")], term) == "FAIL"))
++    checks.append(("before v0.21 the placement gate is UNTESTED", status(base, term) == "UNTESTED"))
++    i9 = "I9 land placements given up per AI-turn"
++    many = [base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_SolarPlant": 3}), base[2], base[3]]
++    checks.append(("3 solar given up in 1 AI-turn FAILs I9", status(many, i9) == "FAIL"))
++    checks.append(("water and defense give-ups do not count for I9",
++                   status([base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_OffshoreMine": 3, "bui_IonDefense": 4}), base[2], base[3]], i9) == "PASS"))
+     failed = [n for n, ok in checks if not ok]
+     for n, ok in checks:
+         print(("ok    " if ok else "FAIL  ") + n)

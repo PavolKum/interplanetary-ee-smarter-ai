@@ -1,0 +1,1813 @@
+diff --git a/AI/Brain/DefensePlan.cs b/AI/Brain/DefensePlan.cs
+index ede1617..dabdb00 100644
+--- a/AI/Brain/DefensePlan.cs
++++ b/AI/Brain/DefensePlan.cs
+@@ -101,7 +101,9 @@ namespace InterplanetaryAI.Brain
+             { "bui_KineticDefense", 2f }, { "bui_IonDefense", 1f }, { "bui_ShieldDefense", 0.5f },
+         };
+ 
+-        public static string ChooseBlind(Dictionary<string, int> ownDefenses, ICollection<string> candidates)
++        // v0.28: shieldWeight replaces Shield Defense's weight (with lasers on, LaserShieldBlindWeight: some shields exist
++        // before the first laser hit; match 35 researched and built them only after it).
++        public static string ChooseBlind(Dictionary<string, int> ownDefenses, ICollection<string> candidates, float shieldWeight = -1f)
+         {
+             string best = null;
+             float bestScore = 0f;
+@@ -109,6 +111,7 @@ namespace InterplanetaryAI.Brain
+             {
+                 float weight;
+                 if (!BlindWeights.TryGetValue(defense, out weight)) continue;
++                if (defense == "bui_ShieldDefense" && shieldWeight >= 0f) weight = shieldWeight;
+                 int own;
+                 ownDefenses.TryGetValue(defense, out own);
+                 float score = weight / (1 + own);
+diff --git a/AI/Brain/Strategy.cs b/AI/Brain/Strategy.cs
+index 6d6cc31..ecfe1b9 100644
+--- a/AI/Brain/Strategy.cs
++++ b/AI/Brain/Strategy.cs
+@@ -121,6 +121,7 @@ namespace InterplanetaryAI.Brain
+         public int CommitTargetId = -1;
+         public string Reason = "";
+         public int Shots;          // weapons ready to fire
++        public int Lasers;         // v0.28: operational laser buildings ready to fire
+         public float Arriving;     // at the committed target
+         public float Passing;
+         public float PassShare;
+@@ -358,9 +359,9 @@ namespace InterplanetaryAI.Brain
+             int lastCommitId = -1, int lastWeapons = -1, bool underAttack = false, IDictionary<string, float> accuracyById = null,
+             bool hitLastPhase = false, ICollection<string> guidedIds = null, float guidedPopDamage = 0f, bool guidedFunded = false,
+             IDictionary<string, float> guidedPopDamageById = null,
+-            IDictionary<int, int> lastPhaseImpactsBy = null, float freeEnergy = -1f, float firingCost = 0f)
++            IDictionary<int, int> lastPhaseImpactsBy = null, float freeEnergy = -1f, float firingCost = 0f, int lasers = 0)
+         {
+-            StrategyDecision d = new StrategyDecision { War = war, Shots = weapons };
++            StrategyDecision d = new StrategyDecision { War = war, Shots = weapons, Lasers = Math.Max(0, lasers) };
+             float maxScore = 0f, maxPassing = 0f;
+             SalvoTarget human = null;
+             foreach (SalvoTarget t in targets)
+@@ -371,28 +372,44 @@ namespace InterplanetaryAI.Brain
+                 maxPassing = Math.Max(maxPassing, t.Passing); // v0.18
+                 if (t.IsHuman && human == null) human = t;
+             }
++            bool lasersOnly = weapons <= 0 && lasers > 0;
+             SalvoTarget best = null, previous = null;
+             foreach (SalvoTarget t in targets)
+             {
+-                t.Value = t.Passing * (1f + s.LeaderInfluence * (maxScore > 0f ? t.Score / maxScore : 0f));
+-                if (s.LowYieldTurns > 0 && t.LowYieldTurns >= s.LowYieldTurns) t.Value *= s.LowYieldDiscount;
++                t.Value = lasersOnly
++                    ? t.Score
++                    : t.Passing * (1f + s.LeaderInfluence * (maxScore > 0f ? t.Score / maxScore : 0f));
++                if (!lasersOnly && s.LowYieldTurns > 0 && t.LowYieldTurns >= s.LowYieldTurns) t.Value *= s.LowYieldDiscount;
+                 if (best == null || t.Value > best.Value) best = t;
+                 if (t.PlayerId == lastCommitId) previous = t;
+             }
+             // Stay on last turn's target unless another is clearly better: a new target costs a turn of aiming.
+             if (previous != null && best != previous && best.Value < s.CommitStickiness * previous.Value) best = previous;
+             // v0.16.2: the leading human is the commit whenever enough of the salvo reaches him (HumanFirstShare).
+-            if (HumanFirstHolds(human, maxScore, s, maxPassing))
++            if (lasersOnly)
++            {
++                if (human != null && s.HumanFirstShare > 0f && maxScore > 0f && human.Score >= s.HumanFirstShare * maxScore)
++                {
++                    d.HumanFirst = true;
++                    best = human;
++                }
++            }
++            else if (HumanFirstHolds(human, maxScore, s, maxPassing))
+             {
+                 d.HumanFirst = true;
+                 best = human;
+             }
+-            if (best == null || weapons <= 0)
++            if (best == null || (weapons <= 0 && lasers <= 0))
+             {
+                 d.Reason = "no-weapons";
+                 return d;
+             }
+             d.CommitTargetId = best.PlayerId;
++            if (lasersOnly)
++            {
++                d.Reason = war ? "lasers-only" : "peace";
++                return d;
++            }
+             d.Arriving = best.Arriving;
+             d.Passing = best.Passing;
+             d.PassShare = best.Arriving > 0f ? best.Passing / best.Arriving : 0f;
+diff --git a/AI/Brain/Tempo.cs b/AI/Brain/Tempo.cs
+index b103661..f6fd5a9 100644
+--- a/AI/Brain/Tempo.cs
++++ b/AI/Brain/Tempo.cs
+@@ -165,6 +165,60 @@ namespace InterplanetaryAI.Brain
+         // v0.27.1 (Terra v0.27 #5): the laser technology is researched like an urgent counter (after the counters, one
+         // queue preemption) from fromTurn on: the plans have it near their end, about T40; a human reaches it at about T21.
+         // fromTurn < 0 or an empty id = never.
++        // v0.28: lasers count toward the weapon cap. At the cap the director bought nothing but lasers (they were outside it),
++        // also into a fully shielded target.
++        public static bool AtWeaponCap(int aimedWeapons, int lasers, int maxWeapons)
++        {
++            return maxWeapons > 0 && aimedWeapons + Math.Max(0, lasers) >= maxWeapons;
++        }
++
++        public static bool CapBlocks(bool atCap, bool aimedWeapon, string type)
++        {
++            return atCap && (aimedWeapon || IsLaserType(type));
++        }
++
++        // v0.28 (Pavol, 22 Nov): the purchase score's precision factor. Guided weapons get 1.5 for lock-on; a laser hits any
++        // visible building it aims at, so it gets laserPrecision (default 1.5). Match 36: lasers scored 204 against a
++        // railgun's 375 and were barely bought.
++        public static float PrecisionFactor(string type, bool lockOn, float laserPrecision)
++        {
++            if (lockOn) return 1.5f;
++            return IsLaserType(type) ? Math.Max(0f, laserPrecision) : 1f;
++        }
++
++        // v0.28 (Terra v0.28 #4): an urgent research target that failed to queue `failures` times is refused (limit <= 0 = never).
++        public static bool RefuseAfterFailures(int failures, int limit)
++        {
++            return limit > 0 && failures >= limit;
++        }
++
++        // v0.28: the Telescope Array's technology is urgent from leadTurns before war, or whenever the AI is blind at war.
++        // Matches 34-36 queued it at T14-T19 (war at T16); with lasers on, their research had pushed it behind them.
++        public static bool SightUrgent(int turn, int warFromTurn, int leadTurns, bool warBlind)
++        {
++            return warBlind || (leadTurns >= 0 && turn >= warFromTurn - leadTurns);
++        }
++
++        // v0.28: the urgent research list in order: sight, the counters to known enemy weapons, lasers, shields (Pavol and
++        // Gemini Neon, 22 Nov: lasers before shields). pending(id) = not completed and not refused; empty ids are skipped.
++        public static List<string> UrgentOrder(IList<string> counters, string sightTech, bool sightUrgent, string laserTech,
++            bool laserUrgent, string shieldTech, Func<string, bool> pending)
++        {
++            List<string> order = new List<string>();
++            Action<string> add = id =>
++            {
++                if (!string.IsNullOrEmpty(id) && !order.Contains(id) && pending(id)) order.Add(id);
++            };
++            if (sightUrgent) add(sightTech);
++            if (counters != null) foreach (string id in counters) add(id);
++            if (laserUrgent)
++            {
++                add(laserTech);
++                add(shieldTech);
++            }
++            return order;
++        }
++
+         public static bool ResearchUrgent(bool lasersActive, string laserTech, int turn, int fromTurn)
+         {
+             return lasersActive && !string.IsNullOrEmpty(laserTech) && fromTurn >= 0 && turn >= fromTurn;
+@@ -178,9 +232,10 @@ namespace InterplanetaryAI.Brain
+         }
+ 
+         // v0.27.1 (Terra v0.27 #3): a laser hits only a building the AI sees now; none is bought while blind.
+-        public static bool BuyBlocked(string type, bool blind)
++        // v0.28: nor while the committed target's defenses stop the lasers (match 35: Hello bought 16 lasers into 41 shields).
++        public static bool BuyBlocked(string type, bool blind, bool commitShielded = false)
+         {
+-            return blind && IsLaserType(type);
++            return IsLaserType(type) && (blind || commitShielded);
+         }
+     }
+ 
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index f15a902..76cbcc1 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -143,6 +143,8 @@ namespace InterplanetaryAI
+             public bool WarBlind;                   // v0.26: at war, aimed weapons, no strike candidate
+             public int Lasers;                      // v0.27.1: own laser buildings, built or under construction
+             public int IntelBidArrays;              // v0.27.2: arrays queued this turn as part of the bid batch
++            public int LaserShieldBlocked;          // v0.28: laser purchase options refused because the committed target is shielded
++            public int CappedLasers;                // v0.28 (Terra v0.28 #1, #5): lasers inside the weapon cap (lasers on, no superweapon)
+             public int ForwardDefenseNeed;
+             public int RepairHeld;                 // energy repairs left for the defense reserve this turn
+             public int ReserveWanted;              // defense reserve asked for before the recovery cap
+@@ -322,6 +324,22 @@ namespace InterplanetaryAI
+         // strategy decision, before this turn's director state replaces it. False = unknown (no state, not the turn just
+         // before, or the turn never ended).
+         // v0.19: this turn's construction start ran to the end (defense reserve withheld, repairs paid).
++        // v0.28: the AI was blind at war at its last director turn (the research step runs before this turn's director).
++        // Terra v0.28 #4: exactly the previous turn (a rewound save must not read a later turn's state).
++        internal static bool WarBlindLastTurn(int playerId)
++        {
++            DirectorState d;
++            return s_states.TryGetValue(playerId, out d) && d.WarBlind && d.Turn == GameManager.CurrentTurn - 1;
++        }
++
++        // v0.28 (Terra v0.28 #1, #5): a laser counts toward MaxWeapons only while the laser patches are active (a loaded save
++        // with lasers and EnableLasers off keeps v0.27.2's cap) and only when it is no superweapon (Solar Laser).
++        private static bool CountsInWeaponCap(BuildingData data)
++        {
++            return data != null && Plugin.LasersActive && IsLaserBuilding(data)
++                && !(data.max_amount_at_once.IsValueSet && data.max_amount_at_once.Value > 0);
++        }
++
+         internal static bool FundedThisTurn(int playerId)
+         {
+             DirectorState d;
+@@ -419,7 +437,11 @@ namespace InterplanetaryAI
+                 if (IsAimedWeapon(building.BuildingData) && (building.CurrentState == BaseBuilding.BuildingState.Normal
+                     || building.CurrentState == BaseBuilding.BuildingState.UnderConstruction)) d.AimedWeapons++;
+                 if (IsLaserBuilding(building.BuildingData) && (building.CurrentState == BaseBuilding.BuildingState.Normal
+-                    || building.CurrentState == BaseBuilding.BuildingState.UnderConstruction)) d.Lasers++;
++                    || building.CurrentState == BaseBuilding.BuildingState.UnderConstruction))
++                {
++                    d.Lasers++;
++                    if (CountsInWeaponCap(building.BuildingData)) d.CappedLasers++;
++                }
+                 if (building.CurrentState != BaseBuilding.BuildingState.Normal) continue;
+                 d.NonCityBuildings++;
+                 if (Value(building.BuildingData.turn_yield_counterintel) > 0) d.OwnCounterintel++;
+@@ -1159,7 +1181,7 @@ namespace InterplanetaryAI
+             }
+             string choice = DefensePlanner.Choose(economy.EnemyWeapons, owned, candidates);
+             // No known threat (the floor, or hit by weapons we never saw): Kinetic first, then Ion.
+-            if (choice == null) choice = DefensePlanner.ChooseBlind(owned, candidates);
++            if (choice == null) choice = DefensePlanner.ChooseBlind(owned, candidates, Plugin.LasersActive ? Plugin.LaserShieldBlindWeight.Value : -1f);
+             if (choice == null) return false;
+             if (!QueueBuilding(construction, core, d, buildings.GetBuilding(choice), "defense")) return false;
+             Increment(economy.DefensesQueued, choice);
+@@ -1378,7 +1400,7 @@ namespace InterplanetaryAI
+         {
+             if (d.SlotsLeft <= 0) return false;
+             // v0.12: the trajectory search aims only so many weapons a turn; more add upkeep, not damage.
+-            bool atCap = Plugin.MaxWeapons.Value > 0 && d.AimedWeapons >= Plugin.MaxWeapons.Value;
++            bool atCap = LaserPolicy.AtWeaponCap(d.AimedWeapons, d.CappedLasers, Plugin.MaxWeapons.Value); // v0.28: lasers count
+             BuildingsData buildings = GameDataFileManager.GetDataFile<BuildingsData>();
+             WeaponsData weapons = GameDataFileManager.GetDataFile<WeaponsData>();
+             PlayerAvailableBuildings available = core.PlayerData.BuildingHandler.AvailableBuildings;
+@@ -1406,12 +1428,15 @@ namespace InterplanetaryAI
+                 if (!LaserPolicy.WeaponTypeAllowed(type, Plugin.LasersActive, Plugin.LasersOnly.Value)) continue;
+                 // d.Blind (no strike candidate on the committed target) is a conservative stand-in for "a laser could aim":
+                 // a laser searches every visible intact building of its own assigned enemy (Terra v0.27.1 #7).
+-                if (LaserPolicy.BuyBlocked(type, d.Blind)) // Terra v0.27 #3
++                // v0.28: nor while the committed target's defenses stop lasers (Gemini Neon's hook in StrategyPatches).
++                bool commitShielded = LaserPolicy.IsLaserType(type) && StrategyPatches.IsLaserSuppressedOnCommit(core.PlayerData.PlayerID);
++                if (LaserPolicy.BuyBlocked(type, d.Blind, commitShielded)) // Terra v0.27 #3
+                 {
+                     d.GuidedRefused++;
++                    if (commitShielded) d.LaserShieldBlocked++;
+                     continue;
+                 }
+-                if (atCap && IsAimedWeapon(data)) continue;
++                if (LaserPolicy.CapBlocks(atCap, IsAimedWeapon(data), type)) continue;
+                 int firing = (int)Math.Round((weapon.firing_cost_energy.IsValueSet ? weapon.firing_cost_energy.Value : 0) * globalFiring);
+                 if (d.Upkeep + firing > upkeepCap) continue;
+                 // Damage proxy: per-hit damage x fragments x projectiles, scaled by blast area (a railgun's 6.0
+@@ -1419,7 +1444,7 @@ namespace InterplanetaryAI
+                 float damage = (Value(weapon.building_damage) + Value(weapon.population_damage))
+                     * Math.Max(1, Value(weapon.fragment_amount)) * Math.Max(1, Value(weapon.projectile_amount))
+                     * (0.5f + FloatValue(weapon.area_of_effect_radius, 0f) / 6f)
+-                    * (FloatValue(weapon.lock_on_range, 0f) > 0f ? 1.5f : 1f);
++                    * LaserPolicy.PrecisionFactor(type, FloatValue(weapon.lock_on_range, 0f) > 0f, Plugin.LaserPrecisionFactor.Value);
+                 options.Add(new WeaponStats
+                 {
+                     BuildingId = id,
+@@ -1441,6 +1466,7 @@ namespace InterplanetaryAI
+             d.WeaponEnergySpent += pick.BuildEnergy;
+             d.WeaponsThisTurn++;
+             if (IsAimedWeapon(buildings.GetBuilding(pick.BuildingId))) d.AimedWeapons++;
++            else if (CountsInWeaponCap(buildings.GetBuilding(pick.BuildingId))) d.CappedLasers++; // Terra v0.28 #1: the cap sees this turn's lasers
+             return true;
+         }
+ 
+@@ -3423,6 +3449,7 @@ namespace InterplanetaryAI
+                 d.Upkeep -= FiringCost(data);
+                 d.WeaponEnergySpent = Math.Max(0, d.WeaponEnergySpent - Value(data.build_cost_energy));
+                 if (IsAimedWeapon(data)) d.AimedWeapons = Math.Max(0, d.AimedWeapons - 1); // Sol v0.12 #7: no phantom cap slots
++                else if (CountsInWeaponCap(data)) d.CappedLasers = Math.Max(0, d.CappedLasers - 1); // Terra v0.28.1 #3
+                 d.FailedThisTurn.Add(id);            // this type found no place this turn; another type may
+                 d.FailedThisTurn.Remove("weapon");
+                 d.FailedThisTurn.Remove("weapon-sink");
+@@ -3529,7 +3556,7 @@ namespace InterplanetaryAI
+                 .Int("intelProbes", MemoryOf(core.PlayerData.PlayerID).Intel.Probes).Int("intelLidar", d.IntelLidar)
+                 .Int("intelUpgradesQueued", d.IntelUpgradesThisTurn).Int("intelBatchTurn", MemoryOf(core.PlayerData.PlayerID).Intel.BatchTurn)
+                 .Int("intelBatchBought", MemoryOf(core.PlayerData.PlayerID).Intel.BatchBought)
+-                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("lasers", d.Lasers).Bool("lasersOnly", Plugin.LasersActive && Plugin.LasersOnly.Value).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
++                .Bool("blind", d.Blind).Bool("warBlind", d.WarBlind).Int("lasers", d.Lasers).Int("laserShieldBlocked", d.LaserShieldBlocked).Int("cappedLasers", d.CappedLasers).Bool("lasersOnly", Plugin.LasersActive && Plugin.LasersOnly.Value).Int("targetCandidates", d.TargetCandidates).Int("guidedRefused", d.GuidedRefused).Int("forwardDefenseNeed", d.ForwardDefenseNeed)
+                 .Int("repairHeld", d.RepairHeld).Int("reserveWanted", d.ReserveWanted)
+                 .Int("reserveShortfall", Math.Max(0, d.ReserveWanted - d.DefenseReserve)).Int("defenseUpgrades", d.DefenseUpgradesThisTurn)
+                 .Str("keyTechs", KeyTechs(core.PlayerData)).Str("upgradedDefenses", UpgradedDefenses(core.PlayerData))
+diff --git a/AI/EconomyPatches.cs b/AI/EconomyPatches.cs
+index eb21567..c908bcd 100644
+--- a/AI/EconomyPatches.cs
++++ b/AI/EconomyPatches.cs
+@@ -487,7 +487,7 @@ namespace InterplanetaryAI
+                 PlayerTechnologyHandler tech = core.PlayerData.TechnologyHandler;
+                 int pid = core.PlayerData.PlayerID;
+                 // v0.11: a known enemy weapon we cannot counter puts its counter-defense's tech first.
+-                List<string> urgent = new List<string>();
++                List<string> counters = new List<string>();
+                 AiEconomyState economy;
+                 if (Plugin.CounterResearch.Value && States.TryGetValue(pid, out economy) && economy.EnemyWeapons.Count > 0)
+                 {
+@@ -499,14 +499,20 @@ namespace InterplanetaryAI
+                         return data != null && available.IsBuildingAvailable(data);
+                     }))
+                     {
+-                        if (!SafeCompleted(tech, id, pid) && !s_refused.Contains(pid + ":" + id)) urgent.Add(id);
++                        counters.Add(id);
+                     }
+                 }
+                 // v0.27.1 (Terra v0.27 #5): with lasers on, their technology is urgent from LaserResearchFromTurn, after the counters.
++                // v0.28: the urgent list is sight, counters, lasers, shields (LaserPolicy.UrgentOrder); sight from SightLeadTurns
++                // before war or while blind at war, shields right after lasers.
+                 string laserTech = Plugin.LaserTech.Value;
+-                if (LaserPolicy.ResearchUrgent(Plugin.LasersActive, laserTech, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value)
+-                    && !urgent.Contains(laserTech) && !SafeCompleted(tech, laserTech, pid) && !s_refused.Contains(pid + ":" + laserTech))
+-                    urgent.Add(laserTech);
++                string sightTech = Plugin.SightTech.Value;
++                string shieldTech = Plugin.ShieldTech.Value;
++                bool sightUrgent = LaserPolicy.SightUrgent(GameManager.CurrentTurn, Plugin.WarFromTurn.Value, Plugin.SightLeadTurns.Value,
++                    DirectorPatches.WarBlindLastTurn(pid));
++                bool laserUrgent = LaserPolicy.ResearchUrgent(Plugin.LasersActive, laserTech, GameManager.CurrentTurn, Plugin.LaserResearchFromTurn.Value);
++                List<string> urgent = LaserPolicy.UrgentOrder(counters, sightTech, sightUrgent, laserTech, laserUrgent, shieldTech,
++                    id => !SafeCompleted(tech, id, pid) && !s_refused.Contains(pid + ":" + id));
+                 // v0.11.1 (Terra v0.11 #5): the engine queues a target with its prerequisites, so waiting for an empty queue
+                 // could delay the counter by a whole chain. An urgent counter not yet queued replaces the queue once
+                 // (research progress is kept per technology).
+@@ -583,7 +589,8 @@ namespace InterplanetaryAI
+                         if (!s_ownedQueue.TryGetValue(pid, out owned)) { owned = new HashSet<string>(); s_ownedQueue[pid] = owned; }
+                         foreach (string q in after) owned.Add(q); // v0.16 item 2: what the plan queued (prerequisites included)
+                         Plugin.WriteDecision(new Json().Str("e", "research").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
+-                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", urgent.Contains(next) && next != laserTech).Bool("laser", next == laserTech)
++                            .Str("target", next).Str("head", after[0]).Int("queueLength", after.Count).Bool("counter", counters.Contains(next)).Bool("laser", next == laserTech).Bool("sight", next == sightTech && sightUrgent)
++                                .Bool("shield", next == shieldTech && laserUrgent)
+                             .Bool("preempted", preempt).ToString());
+                         added++;
+                         before = after;
+@@ -593,6 +600,16 @@ namespace InterplanetaryAI
+                     if (preempt && added == 0) // the old queue is back; try the plan at the next boundary
+                     {
+                         if (preemptKey != null) s_preempted.Remove(preemptKey);
++                        // Terra v0.28 #4: an urgent target that cannot be queued is retried a bounded number of times, then
++                        // refused for this AI, so it cannot block the urgent work behind it every turn.
++                        string failKey = pid + ":" + next;
++                        int fails;
++                        s_preemptFails.TryGetValue(failKey, out fails);
++                        s_preemptFails[failKey] = ++fails;
++                        bool refuse = LaserPolicy.RefuseAfterFailures(fails, PreemptRetryLimit);
++                        if (refuse) s_refused.Add(failKey);
++                        Plugin.WriteDecision(new Json().Str("e", "research-failed").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
++                            .Str("target", next).Int("failures", fails).Bool("refused", refuse).ToString());
+                         return;
+                     }
+                     if (added > 0) return;             // keep what was queued; the rest at the next boundary
+@@ -609,6 +626,8 @@ namespace InterplanetaryAI
+         // "playerId:techId": refused for that AI only (Terra v0.11 #5: one AI's failure must not hide a tech from the others).
+         private static readonly HashSet<string> s_refused = new HashSet<string>();
+         private static readonly HashSet<string> s_preempted = new HashSet<string>(); // "playerId:techId" urgent preemptions done
++        private static readonly Dictionary<string, int> s_preemptFails = new Dictionary<string, int>(); // v0.28 (Terra v0.28 #4)
++        private const int PreemptRetryLimit = 3;                    // v0.28: failed urgent preemptions before refusing the target
+         private static readonly Dictionary<int, HashSet<string>> s_ownedQueue = new Dictionary<int, HashSet<string>>(); // v0.16 item 2
+         private static readonly HashSet<string> s_intelWantLogged = new HashSet<string>();
+ 
+@@ -631,6 +650,7 @@ namespace InterplanetaryAI
+             States.Clear();
+             s_refused.Clear();
+             s_preempted.Clear();
++            s_preemptFails.Clear();
+             s_ownedQueue.Clear();
+             s_intelWantLogged.Clear();
+             DirectorPatches.Reset();
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index 1f71258..e4e8b85 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.27.2</Version>
++    <Version>0.28.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/LaserPatches.cs b/AI/LaserPatches.cs
+index 18a9d35..9c49e31 100644
+--- a/AI/LaserPatches.cs
++++ b/AI/LaserPatches.cs
+@@ -39,9 +39,23 @@ namespace InterplanetaryAI
+         private static readonly FieldInfo s_goalHitting = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_hittingWeapons");
+         private static readonly FieldInfo s_goalMissing = AccessTools.Field(typeof(AIWeaponTargetingGoal), "m_missingWeapons");
+ 
++        private static readonly FieldInfo s_coreTargeting = AccessTools.Field(typeof(AICore), "m_weaponTargeting");
++        private static readonly FieldInfo s_moduleCore = AccessTools.Field(typeof(AIModule), "m_core");
++        private static readonly FieldInfo s_targetableWeapons = AccessTools.Field(typeof(AIWeaponTargeting), "m_targetableWeapons");
++
+         private static readonly FieldInfo s_handlerPlayer = AccessTools.Field(typeof(PlayerWeaponHandler), "m_playerData");
+ 
+-        internal const int PatchCount = 7;
++        // playerId -> { turn, count } of lasers marked idle at AssignLaserTargets solely because all LOS planets were shielded.
++        private static readonly Dictionary<int, int[]> s_suppressedIdle = new Dictionary<int, int[]>();
++
++        internal const int PatchCount = 10;
++
++        // Only regular Lasers (wea_Laser) are stopped at 1.0 by Shield Defense; Solar Laser is a superweapon stopped only
++        // by City Barrier (0.5), so shield suppression targets wea_Laser specifically.
++        internal static bool IsRegularLaser(WeaponGameplayData weapon)
++        {
++            return weapon != null && weapon.WeaponData != null && weapon.WeaponData.id.Value == "wea_Laser";
++        }
+ 
+         // v0.27.1 (Terra v0.27 #2): lasers stay out of the ordinary volley's lists, quota, call-off and history.
+         internal static void StripLasers(List<AITrajectoryWeapon> hitting, List<AITrajectoryWeapon> missing)
+@@ -86,6 +100,163 @@ namespace InterplanetaryAI
+             return sum;
+         }
+ 
++        // v0.28: firing energy needed ONLY by lasers that have an active unsuppressed target (or a probe slot) this turn.
++        // Fail-closed: returns int.MaxValue / 2 on reflection/runtime error so SuppressedLaserRelease releases nothing.
++        internal static int ActiveFiringReserve(AICore core, ICollection<int> suppressedIds, int probeBudget)
++        {
++            if (core == null || core.PlayerData == null) return 0;
++            if (!Plugin.SmartTargeting.Value) return FiringReserve(core.PlayerData);
++            try
++            {
++                PlayerData me = core.PlayerData;
++                if (me.WeaponHandler == null || me.WeaponHandler.Weapons == null) return 0;
++                AIWeaponTargeting targeting = s_coreTargeting != null ? s_coreTargeting.GetValue(core) as AIWeaponTargeting : null;
++                List<AITargetableWeapon> targetable = targeting != null && s_targetableWeapons != null
++                    ? s_targetableWeapons.GetValue(targeting) as List<AITargetableWeapon> : null;
++                if (targetable == null) return int.MaxValue / 2;
++
++                Dictionary<WeaponGameplayData, AILaserTrajectoryWeapon> byWeapon = new Dictionary<WeaponGameplayData, AILaserTrajectoryWeapon>();
++                foreach (AITargetableWeapon tw in targetable)
++                {
++                    if (tw != null && tw.Weapon != null && tw.TrajectoryWeapon is AILaserTrajectoryWeapon)
++                        byWeapon[tw.Weapon] = (AILaserTrajectoryWeapon)tw.TrajectoryWeapon;
++                }
++
++                List<int> alwaysReserved = new List<int>();
++                List<int> suppressedOnly = new List<int>();
++                foreach (WeaponGameplayData weapon in me.WeaponHandler.Weapons)
++                {
++                    if (weapon == null || !weapon.IsLaser || weapon.Building == null) continue;
++                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || weapon.Building.Power == null || !weapon.Building.Power.HasPower) continue;
++                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
++                    int cost = live != null ? Math.Max(0, (int)live.EnergyFiringCost) : 0;
++                    if (cost <= 0) continue;
++
++                    AILaserTrajectoryWeapon laser;
++                    if (!byWeapon.TryGetValue(weapon, out laser) || laser == null)
++                    {
++                        alwaysReserved.Add(cost); // not in targeting list yet: keep conservatively reserved
++                        continue;
++                    }
++                    if (laser.IsTurnOver || laser.TargetEnemy == null || laser.TargetEnemy.Player == null) continue; // idle
++                    int targetId = laser.TargetEnemy.Player.PlayerID;
++                    if (IsRegularLaser(weapon) && suppressedIds != null && suppressedIds.Contains(targetId))
++                    {
++                        // Terra v0.28.1 #2: if this probe laser also carries an unsuppressed fallback candidate in
++                        // m_validLaserTargets, reserve it unconditionally so falling back cannot under-reserve a backup probe.
++                        List<LaserValidTarget> valid = s_valid != null ? s_valid.GetValue(laser) as List<LaserValidTarget> : null;
++                        bool hasFallback = valid != null && valid.Count > 1;
++                        if (hasFallback) alwaysReserved.Add(cost);
++                        else suppressedOnly.Add(cost);
++                        continue;
++                    }
++                    alwaysReserved.Add(cost);
++                }
++                return LaserTargeting.ActiveLaserReserve(alwaysReserved, suppressedOnly, probeBudget);
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-active-reserve", e);
++                return int.MaxValue / 2;
++            }
++        }
++
++        // v0.28: point each operational laser using explicit probe slots + L1b ordered LOS fallback (Terra v0.28 #2, #3).
++        // Writes a NEW ordered list into m_validLaserTargets (never mutating the game-owned LaserTargetingData.ValidTargets).
++        internal static void AssignLaserTargets(AICore core, List<AITargetableWeapon> weapons, List<CelestialBody> planets,
++            List<EnemyView> enemies, int commitPlayerId, ICollection<int> suppressedIds, int probeBudget, bool allowFallback)
++        {
++            if (core == null || core.PlayerData == null || weapons == null || planets == null || enemies == null) return;
++            try
++            {
++                List<EnemyView> sorted = new List<EnemyView>(enemies);
++                sorted.Sort((a, b) => b.Score.CompareTo(a.Score));
++                List<int> enemiesByScore = new List<int>(sorted.Count);
++                foreach (EnemyView e in sorted) enemiesByScore.Add(e.PlayerId);
++
++                Dictionary<int, CelestialBody> planetById = new Dictionary<int, CelestialBody>();
++                foreach (CelestialBody p in planets)
++                {
++                    if (p != null && p.Player != null) planetById[p.Player.PlayerID] = p;
++                }
++
++                HashSet<WeaponGameplayData> registered = AiPatches.RegisteredWeapons(core.PlayerData);
++                int probesAssigned = 0;
++                int suppressedIdle = 0;
++                foreach (AITargetableWeapon tw in weapons)
++                {
++                    if (tw == null || tw.Weapon == null) continue;
++                    AILaserTrajectoryWeapon laser = tw.TrajectoryWeapon as AILaserTrajectoryWeapon;
++                    if (laser == null) continue;
++                    if (!registered.Contains(tw.Weapon) || !AiPatches.IsOperational(core.PlayerData, tw.Weapon)) continue;
++
++                    List<LaserValidTarget> valid = s_valid != null ? s_valid.GetValue(laser) as List<LaserValidTarget> : null;
++                    Dictionary<int, LaserValidTarget> entryById = new Dictionary<int, LaserValidTarget>();
++                    HashSet<int> validLosIds = new HashSet<int>();
++                    if (valid != null)
++                    {
++                        foreach (LaserValidTarget vt in valid)
++                        {
++                            if (vt != null && vt.CelestialBody != null && vt.CelestialBody.Player != null)
++                            {
++                                int pid = vt.CelestialBody.Player.PlayerID;
++                                validLosIds.Add(pid);
++                                if (!entryById.ContainsKey(pid)) entryById[pid] = vt;
++                            }
++                        }
++                    }
++
++                    bool regular = IsRegularLaser(tw.Weapon);
++                    ICollection<int> effSuppressed = regular ? suppressedIds : null;
++                    int effectiveProbeBudget = regular ? Math.Max(0, probeBudget) : 0;
++                    bool isProbe;
++                    int chosenId = LaserTargeting.PickLaserSlot(commitPlayerId, enemiesByScore, validLosIds, effSuppressed,
++                        allowFallback, effectiveProbeBudget, ref probesAssigned, out isProbe);
++                    CelestialBody chosenPlanet;
++                    if (chosenId >= 0 && planetById.TryGetValue(chosenId, out chosenPlanet))
++                    {
++                        laser.TargetEnemy = chosenPlanet;
++                        List<int> orderedIds = LaserTargeting.OrderLaserCandidates(chosenId, enemiesByScore, validLosIds, effSuppressed, allowFallback);
++                        SetOrderedValidTargets(laser, orderedIds, entryById);
++                    }
++                    else if (effectiveProbeBudget > 0 && commitPlayerId >= 0 && validLosIds.Contains(commitPlayerId)
++                        && planetById.TryGetValue(commitPlayerId, out chosenPlanet))
++                    {
++                        // No unsuppressed fallback exists and probes are wanted: keep commit in LOS as backup probe candidate
++                        // (ActiveFiringReserve reserves only top probeBudget costs; GoalLasersPrefix caps at probeBudget).
++                        laser.TargetEnemy = chosenPlanet;
++                        SetOrderedValidTargets(laser, new List<int> { commitPlayerId }, entryById);
++                    }
++                    else
++                    {
++                        laser.TargetEnemy = null;
++                        laser.IsTurnOver = true;
++                        if (s_valid != null) s_valid.SetValue(laser, new List<LaserValidTarget>());
++                        if (validLosIds.Count > 0 && effSuppressed != null) suppressedIdle++;
++                    }
++                }
++                s_suppressedIdle[core.PlayerData.PlayerID] = new[] { GameManager.CurrentTurn, suppressedIdle };
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-assign", e);
++            }
++        }
++
++        // Assigns a brand-new list to m_validLaserTargets so the game's LaserTargetingData.ValidTargets is never mutated.
++        private static void SetOrderedValidTargets(AILaserTrajectoryWeapon laser, List<int> orderedIds, Dictionary<int, LaserValidTarget> entryById)
++        {
++            List<LaserValidTarget> copy = new List<LaserValidTarget>(orderedIds.Count);
++            foreach (int id in orderedIds)
++            {
++                LaserValidTarget vt;
++                if (entryById.TryGetValue(id, out vt)) copy.Add(vt);
++            }
++            if (s_valid != null) s_valid.SetValue(laser, copy);
++            if (s_targetIndex != null) s_targetIndex.SetValue(laser, 0);
++            SetBuildingsToTryPrefix(laser);
++        }
++
+         // v0.27.1 (Terra v0.27 #6): what a Smarter AI's laser actually paid (the game checks the energy here).
+         private static void LaserPaidPrefix(PlayerWeaponHandler __instance, out int __state)
+         {
+@@ -136,24 +307,64 @@ namespace InterplanetaryAI
+                 List<AITrajectoryWeapon> all = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
+                 if (hitting == null || all == null) return;
+                 StripLasers(hitting, missing);
+-                bool mayFire = StrategyPatches.LasersMayFire(core.PlayerData.PlayerID);
+-                int lasers = 0, aimed = 0, selected = 0;
++                PlayerData me = core.PlayerData;
++                bool mayFire = StrategyPatches.LasersMayFire(me.PlayerID);
++                HashSet<int> suppressedIds = StrategyPatches.SuppressedLaserTargets(me.PlayerID);
++                int probeBudget = StrategyPatches.LaserProbeBudget(me.PlayerID);
++                int releasedLaserEnergy = StrategyPatches.ReleasedLaserEnergy(me.PlayerID);
++                HashSet<WeaponGameplayData> registered = AiPatches.RegisteredWeapons(me);
++                int lasers = 0, aimed = 0, selected = 0, suppressed = 0, suppressedIdle = 0, probed = 0;
++                int[] idlePair;
++                if (mayFire && s_suppressedIdle.TryGetValue(me.PlayerID, out idlePair) && idlePair[0] == GameManager.CurrentTurn)
++                    suppressedIdle = idlePair[1];
++                bool allowFallback = Plugin.LaserAllowFallback.Value;
++                Dictionary<string, int> assignedByTarget = new Dictionary<string, int>();
++                Dictionary<string, int> selectedByTarget = new Dictionary<string, int>();
+                 foreach (AITrajectoryWeapon w in all)
+                 {
+                     AILaserTrajectoryWeapon laser = w as AILaserTrajectoryWeapon;
+                     if (laser == null) continue;
++                    WeaponGameplayData wd = laser.TargetableWeapon != null ? laser.TargetableWeapon.Weapon : null;
++                    if (wd == null || !registered.Contains(wd) || !AiPatches.IsOperational(me, wd)) continue;
+                     lasers++;
+-                    if (!laser.HasFoundPrimaryTargetTrajectory || laser.TargetPlanet == null) continue;
++                    if (laser.TargetEnemy != null && laser.TargetEnemy.Player != null)
++                        Increment(assignedByTarget, laser.TargetEnemy.Player.UserNickName);
++                    // Terra v0.28 #3: accept a secondary fallback trajectory when primary planet had no visible building
++                    // and LaserAllowFallback is enabled (ordered candidate list already excluded other shielded planets).
++                    bool hasAim = laser.HasFoundPrimaryTargetTrajectory || (allowFallback && laser.HasFoundSecondaryTargetTrajectory);
++                    if (!hasAim || laser.TargetPlanet == null || laser.TargetPlanet.Player == null) continue;
+                     aimed++;
+                     if (!mayFire || hitting.Contains(w)) continue;
++                    int targetId = laser.TargetPlanet.Player.PlayerID;
++                    string targetName = laser.TargetPlanet.Player.UserNickName;
++                    bool isSuppressed = IsRegularLaser(wd) && suppressedIds != null && suppressedIds.Contains(targetId);
++                    if (isSuppressed)
++                    {
++                        if (probed < probeBudget)
++                        {
++                            hitting.Add(w);
++                            selected++;
++                            probed++;
++                            Increment(selectedByTarget, targetName);
++                        }
++                        else
++                        {
++                            suppressed++;
++                        }
++                        continue;
++                    }
+                     hitting.Add(w);
+                     selected++;
++                    Increment(selectedByTarget, targetName);
+                 }
+                 if (lasers > 0)
+                 {
+-                    Plugin.WriteDecision(new Json().Str("e", "laser-fire").Int("t", GameManager.CurrentTurn).Str("ai", core.PlayerData.UserNickName)
++                    Plugin.WriteDecision(new Json().Str("e", "laser-fire").Int("t", GameManager.CurrentTurn).Str("ai", me.UserNickName)
+                         .Int("lasers", lasers).Int("aimed", aimed).Int("selected", selected).Bool("mayFire", mayFire)
+-                        .Int("reserve", FiringReserve(core.PlayerData)).ToString());
++                        .Int("reserve", FiringReserve(me))
++                        .Int("suppressed", suppressed).Int("suppressedIdle", suppressedIdle).Int("probed", probed)
++                        .Int("releasedLaserEnergy", releasedLaserEnergy)
++                        .Map("assignedByTarget", assignedByTarget).Map("selectedByTarget", selectedByTarget).ToString());
+                 }
+             }
+             catch (Exception e)
+@@ -222,16 +433,20 @@ namespace InterplanetaryAI
+             try
+             {
+                 List<LaserValidTarget> targets = s_valid.GetValue(__instance) as List<LaserValidTarget>;
+-                if (targets == null)
+-                {
+-                    targets = new List<LaserValidTarget>();
+-                    s_valid.SetValue(__instance, targets);
+-                }
++                // Snapshot immediately so a later laser's GetValidTargets call cannot reset this laser's list (Terra v0.28.1).
++                targets = targets == null ? new List<LaserValidTarget>() : new List<LaserValidTarget>(targets);
++                s_valid.SetValue(__instance, targets);
+                 int index = (int)s_targetIndex.GetValue(__instance);
+                 List<BaseBuilding> buildings = new List<BaseBuilding>();
+                 if (index < targets.Count && targets[index].CelestialBody != null && targets[index].CelestialBody.Player != null)
+                 {
+-                    buildings = targets[index].CelestialBody.Player.BuildingHandler.Buildings;
++                    // Copy before sorting so we never mutate PlayerBuildingHandler.Buildings in place.
++                    List<BaseBuilding> source = targets[index].CelestialBody.Player.BuildingHandler.Buildings;
++                    if (source != null)
++                    {
++                        buildings.AddRange(source);
++                        buildings.Sort((a, b) => BuildingRank(b).CompareTo(BuildingRank(a)));
++                    }
+                 }
+                 s_buildings.SetValue(__instance, buildings);
+                 s_buildingIndex.SetValue(__instance, 0);
+@@ -290,7 +505,12 @@ namespace InterplanetaryAI
+                     s_setTargetPosition.Invoke(__instance, new object[] { building.transform.localPosition });
+                 }
+                 if (primary) __instance.HasFoundPrimaryTargetTrajectory = true;
+-                else __instance.HasFoundSecondaryTargetTrajectory = true;
++                else
++                {
++                    __instance.HasFoundSecondaryTargetTrajectory = true;
++                    // Primary planet (index 0) was already exhausted; stop scanning lower-priority fallback planets.
++                    if (targetIndex > 0) __instance.IsTurnOver = true;
++                }
+             }
+             catch (Exception e)
+             {
+@@ -300,6 +520,154 @@ namespace InterplanetaryAI
+             return false;
+         }
+ 
++        // ---- v0.28 (Terra #6 & readiness): native goal isolation and idle-laser readiness -------
++
++        // Excludes lasers from m_weapons on EVERY DetermineShootingWeapons call (both native trajectory registration and
++        // our refresh, regardless of RefreshFiringList) so lasers never consume an ordinary hit or miss slot.
++        private static void DetermineShootingWeaponsPrefix(AIWeaponTargetingGoal __instance, out List<AITrajectoryWeapon> __state)
++        {
++            __state = null;
++            try
++            {
++                if (!Plugin.Active || s_goalCore == null || s_goalWeapons == null) return;
++                AICore core = s_goalCore.GetValue(__instance) as AICore;
++                if (core == null || core.PlayerData == null || !Plugin.IsSmart(core.PlayerData)) return;
++                List<AITrajectoryWeapon> goalWeapons = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
++                if (goalWeapons == null) return;
++                bool hasLaser = false;
++                foreach (AITrajectoryWeapon w in goalWeapons)
++                {
++                    if (w is AILaserTrajectoryWeapon) { hasLaser = true; break; }
++                }
++                if (!hasLaser) return;
++                __state = new List<AITrajectoryWeapon>(goalWeapons);
++                goalWeapons.RemoveAll(w => w is AILaserTrajectoryWeapon);
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-determine-pre", e);
++                __state = null;
++            }
++        }
++
++        private static Exception DetermineShootingWeaponsFinalizer(AIWeaponTargetingGoal __instance, List<AITrajectoryWeapon> __state, Exception __exception)
++        {
++            if (__state != null)
++            {
++                try
++                {
++                    List<AITrajectoryWeapon> goalWeapons = s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon>;
++                    if (goalWeapons != null)
++                    {
++                        goalWeapons.Clear();
++                        goalWeapons.AddRange(__state);
++                    }
++                }
++                catch (Exception e)
++                {
++                    ReportOnce("laser-determine-fin", e);
++                }
++            }
++            return __exception;
++        }
++
++        // When AccuracyOverride is off, pass only non-laser weapons into AIWeaponTargetingGoal.BeginTurn so native
++        // AIWeaponAccuracy (including level 0's early-game 0.6x rule) draws the exact non-laser count, then restore lasers
++        // to m_weapons and keep AreWeaponsTargeted=false when lasers exist.
++        private static void GoalBeginTurnPrefix(AIWeaponTargetingGoal __instance, ref List<AITargetableWeapon> weapons, out List<AITrajectoryWeapon> __state)
++        {
++            __state = null;
++            try
++            {
++                if (!Plugin.Active || Plugin.AccuracyOverride.Value || weapons == null || s_goalCore == null) return;
++                AICore core = s_goalCore.GetValue(__instance) as AICore;
++                if (core == null || core.PlayerData == null || !Plugin.IsSmart(core.PlayerData)) return;
++                List<AITrajectoryWeapon> removedLasers = null;
++                List<AITargetableWeapon> nonLasers = null;
++                foreach (AITargetableWeapon tw in weapons)
++                {
++                    if (tw != null && (tw.TrajectoryWeapon is AILaserTrajectoryWeapon || (tw.Weapon != null && tw.Weapon.IsLaser)))
++                    {
++                        if (removedLasers == null)
++                        {
++                            removedLasers = new List<AITrajectoryWeapon>();
++                            nonLasers = new List<AITargetableWeapon>();
++                            foreach (AITargetableWeapon prev in weapons)
++                            {
++                                if (prev == tw) break;
++                                nonLasers.Add(prev);
++                            }
++                        }
++                        if (tw.TrajectoryWeapon != null) removedLasers.Add(tw.TrajectoryWeapon);
++                    }
++                    else if (nonLasers != null)
++                    {
++                        nonLasers.Add(tw);
++                    }
++                }
++                if (removedLasers == null) return;
++                weapons = nonLasers;
++                __state = removedLasers;
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-goal-begin-pre", e);
++                __state = null;
++            }
++        }
++
++        private static Exception GoalBeginTurnFinalizer(AIWeaponTargetingGoal __instance, List<AITrajectoryWeapon> __state, Exception __exception)
++        {
++            if (__state != null && __state.Count > 0)
++            {
++                try
++                {
++                    List<AITrajectoryWeapon> goalWeapons = s_goalWeapons != null ? s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon> : null;
++                    if (goalWeapons != null)
++                    {
++                        foreach (AITrajectoryWeapon lw in __state)
++                        {
++                            if (!goalWeapons.Contains(lw)) goalWeapons.Add(lw);
++                        }
++                    }
++                    __instance.IsGoalMet = false;
++                    __instance.AreWeaponsTargeted = false;
++                }
++                catch (Exception e)
++                {
++                    ReportOnce("laser-goal-begin-fin", e);
++                }
++            }
++            return __exception;
++        }
++
++        // Terra v0.28 in-game readiness check: native areAllWeaponsTargeted only checks HasFoundPrimaryTargetTrajectory,
++        // so an idle or finished laser (IsTurnOver=true) would hold AICore until m_timeOut. Treat finished lasers as done.
++        private static void AreAllWeaponsTargetedPostfix(AIWeaponTargeting __instance, ref bool __result)
++        {
++            if (__result || !Plugin.Active || s_moduleCore == null || s_targetableWeapons == null) return;
++            try
++            {
++                AICore core = s_moduleCore.GetValue(__instance) as AICore;
++                if (core == null || core.PlayerData == null || !Plugin.IsSmart(core.PlayerData)) return;
++                List<AITargetableWeapon> weapons = s_targetableWeapons.GetValue(__instance) as List<AITargetableWeapon>;
++                if (weapons == null) return;
++                foreach (AITargetableWeapon tw in weapons)
++                {
++                    if (tw == null || tw.Weapon == null || tw.Weapon.Building == null || tw.Weapon.Building.Power == null || !tw.Weapon.Building.Power.HasPower)
++                        continue;
++                    if (tw.TrajectoryWeapon == null || tw.TrajectoryWeapon.HasFoundPrimaryTargetTrajectory) continue;
++                    if (tw.TrajectoryWeapon is AILaserTrajectoryWeapon && tw.TrajectoryWeapon.IsTurnOver) continue;
++                    return;
++                }
++                __result = true;
++            }
++            catch (Exception e)
++            {
++                ReportOnce("laser-ready", e);
++            }
++        }
++
+         // ---- fix 3: lasers skip the projectile simulation at end of turn -----------------------
+ 
+         private static bool CalculateTrajectoryPrefix(AITargetWeapons __instance, AITrajectoryCalculationInput input)
+@@ -319,7 +687,15 @@ namespace InterplanetaryAI
+             installed += Patch(harmony, AccessTools.Method(typeof(AILaserTrajectoryWeapon), "Update"), "UpdatePrefix", null);
+             installed += Patch(harmony, AccessTools.Method(typeof(AITargetWeapons), "CalculateTrajectory"), "CalculateTrajectoryPrefix", null);
+             if (s_goalCore != null && s_goalWeapons != null && s_goalHitting != null && s_goalMissing != null)
++            {
+                 installed += Patch(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "TargetWeapons"), "GoalLasersPrefix", null, Priority.Last);
++                installed += PatchFinalizer(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "DetermineShootingWeapons"),
++                    "DetermineShootingWeaponsPrefix", "DetermineShootingWeaponsFinalizer");
++                installed += PatchFinalizer(harmony, AccessTools.Method(typeof(AIWeaponTargetingGoal), "BeginTurn"),
++                    "GoalBeginTurnPrefix", "GoalBeginTurnFinalizer");
++            }
++            if (s_moduleCore != null && s_targetableWeapons != null)
++                installed += PatchPostfix(harmony, AccessTools.PropertyGetter(typeof(AIWeaponTargeting), "areAllWeaponsTargeted"), "AreAllWeaponsTargetedPostfix");
+             if (s_handlerPlayer != null)
+                 installed += PatchPair(harmony, AccessTools.Method(typeof(PlayerWeaponHandler), "CompleteLaserFirstPhaseTargeting"), "LaserPaidPrefix", "LaserPaidPostfix");
+             if (installed == PatchCount && (s_constructionMatches != 3 || s_targetingMatches != 1))
+@@ -336,6 +712,36 @@ namespace InterplanetaryAI
+             return installed;
+         }
+ 
++        private static int PatchFinalizer(Harmony harmony, MethodInfo target, string prefix, string finalizer)
++        {
++            try
++            {
++                if (target == null) return 0;
++                harmony.Patch(target, prefix: new HarmonyMethod(typeof(LaserPatches), prefix), finalizer: new HarmonyMethod(typeof(LaserPatches), finalizer));
++                return 1;
++            }
++            catch (Exception e)
++            {
++                Plugin.Log.LogError("Lasers: patch on " + target + " failed: " + e);
++                return 0;
++            }
++        }
++
++        private static int PatchPostfix(Harmony harmony, MethodInfo target, string postfix)
++        {
++            try
++            {
++                if (target == null) return 0;
++                harmony.Patch(target, postfix: new HarmonyMethod(typeof(LaserPatches), postfix));
++                return 1;
++            }
++            catch (Exception e)
++            {
++                Plugin.Log.LogError("Lasers: patch on " + target + " failed: " + e);
++                return 0;
++            }
++        }
++
+         private static int PatchPair(Harmony harmony, MethodInfo target, string prefix, string postfix)
+         {
+             try
+@@ -369,6 +775,22 @@ namespace InterplanetaryAI
+             }
+         }
+ 
++        private static int BuildingRank(BaseBuilding b)
++        {
++            if (b == null) return -1;
++            bool isCity = b.IsCity;
++            bool isWeapon = !isCity && b.BuildingData != null && b.BuildingData.weapon_functionality.IsValueSet;
++            bool isPower = !isCity && b.BuildingData != null && b.BuildingData.turn_yield_energy.IsValueSet && b.BuildingData.turn_yield_energy.Value > 0;
++            return LaserTargeting.BuildingPriority(isCity, isWeapon, isPower);
++        }
++
++        private static void Increment(Dictionary<string, int> counts, string key)
++        {
++            int n;
++            counts.TryGetValue(key, out n);
++            counts[key] = n + 1;
++        }
++
+         private static void ReportOnce(string hook, Exception e)
+         {
+             if (s_reportedErrors.Add(hook))
+diff --git a/AI/Patches.cs b/AI/Patches.cs
+index 962a72c..0702242 100644
+--- a/AI/Patches.cs
++++ b/AI/Patches.cs
+@@ -180,24 +180,33 @@ namespace InterplanetaryAI
+                     slots.Add(slot);
+                     gravityWeapons.Add(weapon.TrajectoryWeapon);
+                 }
+-                if (slots.Count == 0) return;
+-
+-                int commitIndex = -1;
+-                for (int i = 0; i < enemies.Count; i++) if (commitPlayerId >= 0 && enemies[i].PlayerId == commitPlayerId) commitIndex = i;
+-                // The whole plan is computed above; only plain assignments from here on.
+-                int[] plan = TargetPlanner.Assign(enemies, slots, Plugin.Planner, Plugin.Rng, commitIndex);
+-                countByEnemy = new int[enemies.Count];
+-                for (int i = 0; i < plan.Length; i++)
++                if (slots.Count > 0)
+                 {
+-                    if (plan[i] < 0) continue;
+-                    gravityWeapons[i].TargetEnemy = planets[plan[i]];
+-                    countByEnemy[plan[i]]++;
+-                    if (slots[i].UnreachableTargetIds.Count > 0) rerouted++;
++                    int commitIndex = -1;
++                    for (int i = 0; i < enemies.Count; i++) if (commitPlayerId >= 0 && enemies[i].PlayerId == commitPlayerId) commitIndex = i;
++                    // The whole plan is computed above; only plain assignments from here on.
++                    int[] plan = TargetPlanner.Assign(enemies, slots, Plugin.Planner, Plugin.Rng, commitIndex);
++                    countByEnemy = new int[enemies.Count];
++                    for (int i = 0; i < plan.Length; i++)
++                    {
++                        if (plan[i] < 0) continue;
++                        gravityWeapons[i].TargetEnemy = planets[plan[i]];
++                        countByEnemy[plan[i]]++;
++                        if (slots[i].UnreachableTargetIds.Count > 0) rerouted++;
++                    }
++                    logMe = me;
++                    logEnemies = enemies;
++                    logTurn = turn;
++                    logWeapons = slots.Count;
++                }
++                // v0.28: lasers also follow the committed target (with explicit probes + L1b ordered LOS fallback).
++                // Runs even when slots.Count == 0 (lasers-only or lasers-first turns).
++                if (Plugin.LasersActive)
++                {
++                    LaserPatches.AssignLaserTargets(core, weapons, planets, enemies, commitPlayerId,
++                        StrategyPatches.SuppressedLaserTargets(me.PlayerID), StrategyPatches.LaserProbeBudget(me.PlayerID),
++                        Plugin.LaserAllowFallback.Value);
+                 }
+-                logMe = me;
+-                logEnemies = enemies;
+-                logTurn = turn;
+-                logWeapons = slots.Count;
+             }
+             catch (Exception e)
+             {
+@@ -313,6 +322,8 @@ namespace InterplanetaryAI
+ 
+         private static void GoalBeginTurnPostfix(AIWeaponTargetingGoal __instance, List<AITargetableWeapon> weapons)
+         {
++            // When AccuracyOverride is off and lasers are active, LaserPatches.GoalBeginTurnPrefix/Finalizer excludes
++            // lasers from native BeginTurn so native AIWeaponAccuracy (incl. level-0 early rule) stays intact (Terra v0.28 #6).
+             if (!Plugin.Active || !Plugin.AccuracyOverride.Value) return;
+             try
+             {
+@@ -322,12 +333,6 @@ namespace InterplanetaryAI
+                 PlayerData me = core.PlayerData;
+                 if (!Plugin.IsSmart(me)) return; // v0.17.1: an original AI keeps its native aim
+ 
+-                float levelAccuracy = AccuracyPlan.ForLevel(Plugin.Accuracy, me.AILevel);
+-                // v0.15: live weapons only (the targeting list keeps destroyed entries, Sol + Fable v0.14.2 audits), guided
+-                // ones at GuidedAccuracy (Pavol's measured Missile rate), unguided at the level rate.
+-                // v0.15.1 (Sol v0.15 #1): counted from the BeginTurn argument, whose Weapon is set in its constructor. The
+-                // trajectory weapon's TargetableWeapon back-reference is only set after this postfix (AIWeaponTargeting.cs:
+-                // 110-122), so v0.15.0 skipped every newly built weapon and fell back to the level rate.
+                 if (weapons == null) return;
+                 // v0.15.3 (Sol v0.15.2 #1): only weapons in the player's registry count. The targetable list keeps destroyed
+                 // weapons, and a pooled building component can come back Normal and powered under a stale weapon object
+@@ -335,7 +340,7 @@ namespace InterplanetaryAI
+                 // so they cannot take hit slots or be fired (native completion does not check the registry).
+                 HashSet<WeaponGameplayData> registered = RegisteredWeapons(me);
+                 List<AITrajectoryWeapon> goalList = s_goalWeapons != null ? s_goalWeapons.GetValue(__instance) as List<AITrajectoryWeapon> : null;
+-                int guided = 0, unguided = 0, stale = 0;
++                int guided = 0, unguided = 0, laserLive = 0, stale = 0;
+                 foreach (AITargetableWeapon tw in weapons)
+                 {
+                     WeaponGameplayData w = tw != null ? tw.Weapon : null;
+@@ -345,12 +350,27 @@ namespace InterplanetaryAI
+                         continue;
+                     }
+                     if (!IsOperational(me, w)) continue;
+-                    if (w.IsLaser) continue; // v0.27.1 (Terra v0.27 #2): a laser is in neither accuracy class
++                    if (w.IsLaser)
++                    {
++                        laserLive++;
++                        continue; // v0.27.1 (Terra v0.27 #2): a laser is in neither accuracy class
++                    }
+                     if (IsGuided(w)) guided++;
+                     else unguided++;
+                 }
+                 int live = guided + unguided;
+-                if (live <= 0) return; // nothing operational: leave the native counts alone
++                if (live <= 0)
++                {
++                    if (laserLive > 0)
++                    {
++                        __instance.Hits = 0;
++                        __instance.Misses = 0;
++                        __instance.IsGoalMet = false;
++                        __instance.AreWeaponsTargeted = false;
++                    }
++                    return; // nothing operational: leave the native counts alone when no laser exists
++                }
++                float levelAccuracy = AccuracyPlan.ForLevel(Plugin.Accuracy, me.AILevel);
+                 float accuracy = Plugin.GuidedAccuracy.Value > 0f
+                     ? AccuracyPlan.MixedRate(guided, Plugin.GuidedAccuracy.Value, unguided, levelAccuracy) : levelAccuracy;
+                 int nativeHits = __instance.Hits;
+@@ -655,6 +675,8 @@ namespace InterplanetaryAI
+             }
+             try
+             {
++                // LaserPatches.DetermineShootingWeaponsPrefix/Finalizer excludes lasers on every DetermineShootingWeapons
++                // call (native trajectory registration and refresh alike, regardless of RefreshFiringList; Terra v0.28 #6).
+                 if (Plugin.RefreshFiringList.Value) __instance.DetermineShootingWeapons();
+                 List<AITrajectoryWeapon> missing = (List<AITrajectoryWeapon>)s_goalMissing.GetValue(__instance);
+                 if (missing != null && !Plugin.FireMisses.Value)
+@@ -806,11 +828,16 @@ namespace InterplanetaryAI
+                 StrategyPatches.ReportFired(core.PlayerData.PlayerID, LaserPatches.CountNonLasers(hitting) + LaserPatches.CountNonLasers(missing), // v0.27.1: lasers are no volley
+                     assignedById, primaryById);
+ 
++                // v0.28 (match 36 S1 fix): firingHits/firingMisses count non-lasers so S1 matches fire-paid 1-to-1;
++                // lasers are logged separately as laserHits (and in laser-fire / laser-paid).
++                int nonLaserHits = hitting != null ? LaserPatches.CountNonLasers(hitting) : -1;
++                int nonLaserMisses = missing != null ? LaserPatches.CountNonLasers(missing) : -1;
++                int laserHits = hitting != null ? hitting.Count - nonLaserHits : 0;
+                 Plugin.WriteDecision(new Json()
+                     .Str("e", "fire").Int("t", turn).Str("ai", core.PlayerData.UserNickName)
+                     .Int("retainedEntries", weapons.Count).Int("powered", powered).Int("primaryFound", primary).Int("secondaryOnly", secondary)
+                     .Int("plannedHits", __instance.Hits).Int("plannedMisses", __instance.Misses)
+-                    .Int("firingHits", hitting != null ? hitting.Count : -1).Int("firingMisses", missing != null ? missing.Count : -1)
++                    .Int("firingHits", nonLaserHits).Int("firingMisses", nonLaserMisses).Int("laserHits", laserHits)
+                     .Map("assigned", assignedByTarget).Map("primaryByTarget", primaryByTarget).Int("unreachableMarked", unreachableMarked).ToString());
+             }
+             catch (Exception e)
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index ecd5328..27f3415 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.27.2";
++        public const string VERSION = "0.28.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -61,6 +61,15 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<int> LaserResearchFromTurn;  // v0.27
+         internal static ConfigEntry<string> LaserTech;           // v0.27
+         internal static bool LasersActive;                       // v0.27: EnableLasers and every laser patch installed
++        internal static ConfigEntry<int> LaserShieldMinImpacts;  // v0.28
++        internal static ConfigEntry<float> LaserShieldMinPass;   // v0.28
++        internal static ConfigEntry<int> LaserProbeCount;        // v0.28
++        internal static ConfigEntry<bool> LaserAllowFallback;    // v0.28
++        internal static ConfigEntry<float> LaserPrecisionFactor; // v0.28
++        internal static ConfigEntry<string> SightTech;           // v0.28
++        internal static ConfigEntry<int> SightLeadTurns;         // v0.28
++        internal static ConfigEntry<string> ShieldTech;          // v0.28
++        internal static ConfigEntry<float> LaserShieldBlindWeight; // v0.28
+         internal static ConfigEntry<bool> SmartDefense;
+         internal static ConfigEntry<bool> DirectorEnabled;
+         internal static ConfigEntry<int> WarFromTurn;
+@@ -851,6 +860,7 @@ namespace InterplanetaryAI
+             if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
+             if (migrated.Value == "0.25") migrated.Value = "0.26"; // v0.26: new settings only, nothing moves
+             if (migrated.Value == "0.26") migrated.Value = "0.27"; // v0.27: new settings only, nothing moves
++            if (migrated.Value == "0.27") migrated.Value = "0.28"; // v0.28: new settings only, nothing moves
+ 
+             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
+                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
+@@ -860,6 +870,24 @@ namespace InterplanetaryAI
+             LaserResearchFromTurn = Config.Bind("Lasers", "LaserResearchFromTurn", 12,
+                 "v0.27: with lasers on, the laser technology (LaserTech) is researched as urgent from this turn (after counter research; one queue preemption). The plans have it near their end. -1 = leave the plan alone.");
+             LaserTech = Config.Bind("Lasers", "LaserTech", "tec_GammaRayLasers", "v0.27: the technology that unlocks the Laser building.");
++            LaserShieldMinImpacts = Config.Bind("Lasers", "LaserShieldMinImpacts", 8,
++                "v0.28: observed impacts on a target before its interception rate decides whether lasers keep firing at it.");
++            LaserShieldMinPass = Config.Bind("Lasers", "LaserShieldMinPass", 0.15f,
++                "v0.28: lasers stop firing at (and stop being bought for) a target when fewer than this share of observed impacts got through its defenses.");
++            LaserProbeCount = Config.Bind("Lasers", "LaserProbeCount", 2,
++                "v0.28: lasers still fired at a shielded target on an ordinary volley turn, to notice when its shields go down. 0 = none.");
++            LaserAllowFallback = Config.Bind("Lasers", "LaserAllowFallback", true,
++                "v0.28: a laser that cannot reach the committed target (no line of sight, or shielded) fires at another enemy it can reach. false = it stays idle and its energy is released.");
++            LaserPrecisionFactor = Config.Bind("Lasers", "LaserPrecisionFactor", 1.5f,
++                "v0.28: purchase score factor for lasers (they hit any visible building they aim at), the same as guided weapons' lock-on factor.");
++            ShieldTech = Config.Bind("Lasers", "ShieldTech", "tec_UltrasonicProjection",
++                "v0.28: the technology that unlocks Shield Defense; with lasers on it is researched as urgent right after LaserTech.");
++            LaserShieldBlindWeight = Config.Bind("Lasers", "LaserShieldBlindWeight", 1.5f,
++                "v0.28: with lasers on, Shield Defense's weight among defenses bought with no known threat (Kinetic 2, Ion 1; 0.5 without lasers).");
++            SightTech = Config.Bind("Research", "SightTech", "tec_AdvancedSignalProcessing",
++                "v0.28: the technology that unlocks the Telescope Array. Researched as urgent from WarFromTurn - SightLeadTurns, or while blind at war, ahead of the laser technology.");
++            SightLeadTurns = Config.Bind("Research", "SightLeadTurns", 4,
++                "v0.28: how many turns before WarFromTurn the sight technology becomes urgent. -1 = only while blind at war.");
+             DecisionLog = Config.Bind("Logging", "DecisionLog", true,
+                 "Write one JSON line per AI decision to BepInEx/InterplanetaryAI/decisions-<start time>.jsonl.");
+ 
+diff --git a/AI/StrategyPatches.cs b/AI/StrategyPatches.cs
+index a64fa23..575200e 100644
+--- a/AI/StrategyPatches.cs
++++ b/AI/StrategyPatches.cs
+@@ -27,6 +27,12 @@ namespace InterplanetaryAI
+             public int HoldTurns;
+             public int ReleasedEnergy;
+             public int ReleasedMaterial;        // v0.19: for late free fire
++            public int Lasers;                  // v0.28: operational lasers at turn start
++            public int LaserFiring;             // v0.28: total firing energy of operational lasers
++            public bool LaserSuppressedOnCommit; // v0.28: committed target's shields stop regular lasers
++            public int LaserProbeBudget;        // v0.28: probe lasers allowed on this turn (latched at BeginTurn)
++            public int ReleasedLaserEnergy;     // v0.28: suppressed/idle laser upkeep released this turn (outside LateFreeFire)
++            public readonly HashSet<int> SuppressedLaserTargets = new HashSet<int>(); // v0.28: enemy player IDs shielded vs regular lasers
+             public bool LatePulse;              // v0.20 (council S1): this turn's volley is a late pulse-wait volley (pulse clock kept)
+             public float GuidedFiring, UnguidedFiring, ArtilleryProjectiles; // v0.16 item 4 (logged)
+             public int FreeEnergy = -1, FiringCost;                          // v0.16.2 free fire (logged)
+@@ -91,6 +97,31 @@ namespace InterplanetaryAI
+             return LaserPolicy.MayFire(d != null, d != null && d.War);
+         }
+ 
++        // v0.28: committed target's shields stop regular lasers (latched at StrategyPatches.BeginTurn; queried by DirectorPatches).
++        internal static bool IsLaserSuppressedOnCommit(int playerId)
++        {
++            State s;
++            return s_states.TryGetValue(playerId, out s) && s.Decision != null && s.LaserSuppressedOnCommit;
++        }
++
++        internal static HashSet<int> SuppressedLaserTargets(int playerId)
++        {
++            State s;
++            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.SuppressedLaserTargets : null;
++        }
++
++        internal static int LaserProbeBudget(int playerId)
++        {
++            State s;
++            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.LaserProbeBudget : 0;
++        }
++
++        internal static int ReleasedLaserEnergy(int playerId)
++        {
++            State s;
++            return s_states.TryGetValue(playerId, out s) && s.Decision != null ? s.ReleasedLaserEnergy : 0;
++        }
++
+         internal static bool HoldFire(int playerId)
+         {
+             StrategyDecision d = Latest(playerId);
+@@ -112,6 +143,12 @@ namespace InterplanetaryAI
+                 s.Decision = null;
+                 s.ReleasedEnergy = 0;
+                 s.ReleasedMaterial = 0;
++                s.Lasers = 0;
++                s.LaserFiring = 0;
++                s.LaserSuppressedOnCommit = false;
++                s.LaserProbeBudget = 0;
++                s.ReleasedLaserEnergy = 0;
++                s.SuppressedLaserTargets.Clear();
+                 s.LatePulse = false;
+             }
+         }
+@@ -168,6 +205,12 @@ namespace InterplanetaryAI
+             state.Decision = null;
+             state.ReleasedEnergy = 0;
+             state.ReleasedMaterial = 0;
++            state.Lasers = 0;
++            state.LaserFiring = 0;
++            state.LaserSuppressedOnCommit = false;
++            state.LaserProbeBudget = 0;
++            state.ReleasedLaserEnergy = 0;
++            state.SuppressedLaserTargets.Clear();
+             state.LatePulse = false;
+             state.Reported = false;
+             state.Aborted = false;
+@@ -187,7 +230,7 @@ namespace InterplanetaryAI
+                 Dictionary<string, float> salvo = new Dictionary<string, float>();
+                 Dictionary<int, Dictionary<string, float>> perEnemy = new Dictionary<int, Dictionary<string, float>>();
+                 foreach (EnemyView view in views) perEnemy[view.PlayerId] = new Dictionary<string, float>();
+-                int weapons = 0;
++                int weapons = 0, lasers = 0, laserFiring = 0;
+                 HashSet<int> unreachable = new HashSet<int>();
+                 HashSet<string> guidedIds = new HashSet<string>(); // v0.15.1 (Sol v0.15 #4)
+                 float guidedPopSum = 0f, guidedFiring = 0f, unguidedFiring = 0f, artilleryProjectiles = 0f; // v0.16 item 4
+@@ -195,13 +238,23 @@ namespace InterplanetaryAI
+                 int guidedCount = 0;
+                 foreach (WeaponGameplayData weapon in me.WeaponHandler.Weapons)
+                 {
+-                    if (weapon == null || weapon.IsLaser || weapon.WeaponData == null || weapon.Building == null) continue;
+-                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || !weapon.Building.Power.HasPower) continue;
++                    if (weapon == null || weapon.WeaponData == null || weapon.Building == null) continue;
++                    if (weapon.Building.CurrentState != BaseBuilding.BuildingState.Normal || weapon.Building.Power == null || !weapon.Building.Power.HasPower) continue;
++                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
++                    if (weapon.IsLaser)
++                    {
++                        // Terra v0.28 #5: lasers only participate in strategy when the laser patches are actually active.
++                        if (Plugin.LasersActive)
++                        {
++                            lasers++;
++                            if (live != null) laserFiring += Math.Max(0, (int)live.EnergyFiringCost);
++                        }
++                        continue;
++                    }
+                     weapons++;
+                     string id = weapon.WeaponData.id.Value;
+                     bool guidedWeapon = AiPatches.IsGuided(weapon);
+                     if (guidedWeapon) guidedIds.Add(id);
+-                    BuildingWeaponStats live = weapon.Building.Stats != null ? weapon.Building.Stats.Weapons : null;
+                     if (guidedWeapon)
+                     {
+                         guidedCount++;
+@@ -287,7 +340,9 @@ namespace InterplanetaryAI
+                 decision = Strategy.Decide(turn, war, salvo, accuracy, targets, DefensePlanner.Counters, state.LastStrikeTurn, state.HoldTurns,
+                     weapons, Plugin.StrategyCfg, state.LastCommitId, state.LastWeapons, underAttack, accuracyById, hitLastPhase,
+                     guidedIds, guidedPopDamage, guidedFunded, AverageById(popSumById, countById),
+-                    impactsBy, state.FreeEnergy, state.FiringCost);
++                    impactsBy, state.FreeEnergy, state.FiringCost, lasers);
++                state.Lasers = lasers;
++                state.LaserFiring = laserFiring;
+                 state.GuidedFiring = guidedFiring;
+                 state.UnguidedFiring = unguidedFiring;
+                 state.ArtilleryProjectiles = artilleryProjectiles;
+@@ -297,6 +352,30 @@ namespace InterplanetaryAI
+                     decision.Fire = true; // cannot stop the shots: do not take their energy either
+                     decision.Reason += "/hold-unavailable";
+                 }
++                // v0.28: latch which enemies' shields stop regular lasers (observed pass or remembered Shield Defenses).
++                // Terra v0.28 #5: skip when lasers are off so lasers-off saves stay identical to v0.27.2.
++                if (Plugin.LasersActive)
++                {
++                    int recoveryMin = LaserTargeting.RecoveryMinImpacts(Plugin.LaserShieldMinImpacts.Value, Plugin.LaserProbeCount.Value);
++                    foreach (EnemyView view in views)
++                    {
++                        int knownShields = 0;
++                        Dictionary<string, int> known;
++                        if (economy.KnownDefenses.TryGetValue(view.PlayerId, out known) && known != null)
++                            known.TryGetValue("bui_ShieldDefense", out knownShields);
++                        int[] obs = Plugin.Ledger.ObservedCounts(me.PlayerID, view.PlayerId, "wea_Laser");
++                        if (LaserTargeting.TargetShielded(obs[0], obs[1], knownShields, Plugin.DefensesForFullCover.Value,
++                            Plugin.LaserShieldMinImpacts.Value, Plugin.LaserShieldMinPass.Value, recoveryMin))
++                        {
++                            state.SuppressedLaserTargets.Add(view.PlayerId);
++                        }
++                    }
++                    state.LaserSuppressedOnCommit = decision.CommitTargetId >= 0 && state.SuppressedLaserTargets.Contains(decision.CommitTargetId);
++                    bool lasersOnlyArmy = weapons == 0 && lasers > 0;
++                    state.LaserProbeBudget = decision.War
++                        ? LaserTargeting.ProbeAllowance(decision.Fire, state.LaserSuppressedOnCommit, Plugin.LaserProbeCount.Value, lasersOnlyArmy, turn)
++                        : 0;
++                }
+                 state.Decision = decision;
+             }
+             catch (Exception e)
+@@ -309,11 +388,12 @@ namespace InterplanetaryAI
+ 
+             int aimedBefore = state.LastCommitId;
+             state.LastCommitId = decision.CommitTargetId;
++            // Point the weapons before releasing upkeep so laser release knows which lasers have an active target.
++            AssignTargets(core, decision.CommitTargetId);
+             if (!decision.Fire) Release(core, state);
++            else ReleaseSuppressedLasers(core, state);
+             // v0.12: a strike turn gets the long aiming window; a hold turn keeps the game's 20 s (nothing will fire).
+             SetAimWindow(core, decision.Fire ? Plugin.AimingWindowSeconds.Value : NativeAimWindow);
+-            // Point the weapons. Native targeting already ran in AICore.BeginTurn; trajectory search starts in Update.
+-            AssignTargets(core, decision.CommitTargetId);
+             Log(me, turn, decision, state, aimedBefore);
+         }
+ 
+@@ -343,17 +423,43 @@ namespace InterplanetaryAI
+         private static void Release(AICore core, State state)
+         {
+             // v0.27.1 (Terra v0.27 #1): the lasers' firing energy stays reserved when they may fire on this held turn.
++            // v0.28: lasers that are suppressed (shielded target) or have no valid LOS target release their energy too,
++            // tracked separately from state.ReleasedEnergy so LateFreeFire reclaims only ordinary weapons' reservation.
+             bool lasersMayFire = Plugin.LasersActive && LaserPolicy.MayFire(state.Decision != null, state.Decision != null && state.Decision.War);
+-            int energyBack = LaserPolicy.ReleasedEnergy(core.Resources.EnergyUpkeep, lasersMayFire ? LaserPatches.FiringReserve(core.PlayerData) : 0, lasersMayFire);
++            int totalLaser = lasersMayFire ? LaserPatches.FiringReserve(core.PlayerData) : 0;
++            int ordinaryBack = LaserPolicy.ReleasedEnergy(core.Resources.EnergyUpkeep, totalLaser, lasersMayFire);
++            int laserBack = 0;
++            if (lasersMayFire && totalLaser > 0)
++            {
++                int activeLaser = LaserPatches.ActiveFiringReserve(core, state.SuppressedLaserTargets, state.LaserProbeBudget);
++                laserBack = LaserTargeting.SuppressedLaserRelease(totalLaser, activeLaser, Math.Max(0, core.Resources.EnergyUpkeep - ordinaryBack));
++            }
++            int energyBack = ordinaryBack + laserBack;
+             int materialBack = Math.Max(0, core.Resources.MaterialUpkeep);
+             core.Resources.Energy += energyBack;
+             core.Resources.Material += materialBack;
+             core.Construction.ConstructionQueue.AllottedEnergy += energyBack;
+             core.Construction.ConstructionQueue.AllottedMaterial += materialBack;
+-            state.ReleasedEnergy = energyBack;
++            state.ReleasedEnergy = ordinaryBack;
++            state.ReleasedLaserEnergy = laserBack;
+             state.ReleasedMaterial = materialBack;
+         }
+ 
++        // v0.28: on an ordinary fire turn, suppressed/idle lasers do not fire (except up to LaserProbeBudget probes);
++        // release their reserved firing energy back to construction/other weapons.
++        private static void ReleaseSuppressedLasers(AICore core, State state)
++        {
++            if (!Plugin.LasersActive || state.Decision == null || !state.Decision.War) return;
++            int totalLaser = LaserPatches.FiringReserve(core.PlayerData);
++            if (totalLaser <= 0) return;
++            int activeLaser = LaserPatches.ActiveFiringReserve(core, state.SuppressedLaserTargets, state.LaserProbeBudget);
++            int laserBack = LaserTargeting.SuppressedLaserRelease(totalLaser, activeLaser, core.Resources.EnergyUpkeep);
++            if (laserBack <= 0) return;
++            core.Resources.Energy += laserBack;
++            core.Construction.ConstructionQueue.AllottedEnergy += laserBack;
++            state.ReleasedLaserEnergy = laserBack;
++        }
++
+         // v0.19: from AiPatches.GoalTargetWeaponsPrefix (AIWeaponTargeting.EndTurn, the last module, so construction's EndTurn
+         // has run; before the hold is read). A turn held only for energy fires when what is actually left covers the released
+         // reservation: take it back from the AI ledger and flip the decision. Only after the director funded this turn's defense
+@@ -472,6 +578,8 @@ namespace InterplanetaryAI
+                     // v0.16.2: human-first commit, return fire from the commit only, free fire inputs
+                     .Bool("humanFirst", d.HumanFirst).Bool("hitByCommit", d.HitByCommit)
+                     .Int("freeEnergy", state.FreeEnergy).Int("firingCost", state.FiringCost)
++                    // v0.28: lasers visible in strategy log
++                    .Int("lasers", state.Lasers).Int("laserFiring", state.LaserFiring).Bool("laserSuppressed", state.LaserSuppressedOnCommit)
+                     .ToString());
+             }
+             catch (Exception e)
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index 8d78880..5e9c6cb 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -11,6 +11,7 @@ namespace InterplanetaryAI.Tests
+ 
+         private static int Main()
+         {
++            LaserTargetingRules(); // v0.28, Gemini Neon
+             RunawayLeaderScoresHighest();
+             HumanBiasMultipliesHumanScore();
+             GrudgeAndFinishRaiseScore();
+@@ -104,6 +105,149 @@ namespace InterplanetaryAI.Tests
+             return n - eligible * stop * paid;
+         }
+ 
++        // v0.28 firing-side laser targeting, shield suppression, energy release, and Strategy lasers-only checks (Neon).
++        // Call LaserTargetingRules(); from Main() in AI/Tests/Program.cs.
++        private static void LaserTargetingRules()
++        {
++            // TargetShielded: observed interception primary, remembered shields prior, observed pass overrides prior.
++            Check(LaserTargeting.TargetShielded(10, 10, 0, 10f, 8, 0.15f), "10/10 intercepted -> shielded even with 0 remembered shields");
++            Check(LaserTargeting.TargetShielded(8, 7, 0, 10f, 8, 0.15f), "7/8 intercepted (12.5% pass < 15%) -> shielded");
++            Check(!LaserTargeting.TargetShielded(8, 6, 0, 10f, 8, 0.15f), "6/8 intercepted (25% pass >= 15%) -> not shielded");
++            Check(!LaserTargeting.TargetShielded(8, 6, 40, 10f, 8, 0.15f), "observed 25% pass overrides 40 remembered shields (shields ran dry)");
++            Check(!LaserTargeting.TargetShielded(7, 7, 0, 10f, 8, 0.15f), "below minImpacts (7 < 8) with 0 remembered shields -> not shielded yet");
++            Check(LaserTargeting.TargetShielded(0, 0, 10, 10f, 8, 0.15f), "10 remembered shields (>= fullCover 10) -> shielded before wasting shots");
++            Check(!LaserTargeting.TargetShielded(0, 0, 9, 10f, 8, 0.15f), "9 remembered shields (< fullCover 10) -> not shielded");
++            Check(!LaserTargeting.TargetShielded(20, 20, 40, 10f, 8, 0f), "minPassShare 0 disables shield suppression");
++
++            // PickLaserTarget: commit first, then highest-scored unsuppressed LOS fallback when allowFallback=true (L1b).
++            var byScore = new List<int> { 2, 1, 3 };
++            var losAll = new HashSet<int> { 1, 2, 3 };
++            var losOther = new HashSet<int> { 2, 3 };
++            var noneSuppressed = new HashSet<int>();
++            var commitSuppressed = new HashSet<int> { 1 };
++            var allSuppressed = new HashSet<int> { 1, 2, 3 };
++
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, noneSuppressed, true) == 1, "commit in LOS and unsuppressed -> commit");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, noneSuppressed, false) == 1, "strict mode: commit in LOS and unsuppressed -> commit");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losOther, noneSuppressed, true) == 2, "L1b fallback: commit out of LOS -> highest-scored in LOS (2)");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losOther, noneSuppressed, false) == -1, "L1a strict: commit out of LOS -> idle (-1)");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, commitSuppressed, true) == 2, "L1b fallback: commit shielded -> highest-scored unsuppressed (2)");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, commitSuppressed, false) == -1, "L1a strict: commit shielded -> idle (-1)");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, losAll, allSuppressed, true) == -1, "all enemies shielded -> idle (-1)");
++            Check(LaserTargeting.PickLaserTarget(1, byScore, new HashSet<int>(), noneSuppressed, true) == -1, "no LOS to any enemy -> idle (-1)");
++
++            // ProbeAllowance: probes only on ordinary fire turns against a suppressed target.
++            Check(LaserTargeting.ProbeAllowance(true, true, 2) == 2, "ordinary fire + suppressed -> 2 probes");
++            Check(LaserTargeting.ProbeAllowance(false, true, 2) == 0, "held turn + suppressed -> 0 probes");
++            Check(LaserTargeting.ProbeAllowance(true, false, 2) == 0, "unsuppressed target -> 0 probes needed");
++            Check(LaserTargeting.ProbeAllowance(true, true, 0) == 0, "probeCount 0 -> 0 probes");
++
++            // SuppressedLaserRelease: releases only unused laser upkeep, clamped to upkeep, fail-closed on sentinel/negative.
++            Check(LaserTargeting.SuppressedLaserRelease(9000, 600, 12000) == 8400, "9k total - 600 probe = 8,400 released");
++            Check(LaserTargeting.SuppressedLaserRelease(9000, 0, 5000) == 5000, "clamped to available upkeep");
++            Check(LaserTargeting.SuppressedLaserRelease(9000, 9000, 12000) == 0, "all lasers active -> 0 released");
++            Check(LaserTargeting.SuppressedLaserRelease(int.MaxValue / 2, 0, 12000) == 0, "fail-closed on total reserve sentinel");
++            Check(LaserTargeting.SuppressedLaserRelease(9000, int.MaxValue / 2, 12000) == 0, "fail-closed on active reserve sentinel");
++            Check(LaserTargeting.SuppressedLaserRelease(-1, 0, 12000) == 0, "fail-closed on negative reserve");
++
++            // NonLaserNativeHits: native goal computed from non-laser live count only (Terra v0.27.1 #2).
++            float carry = 0f;
++            Check(LaserTargeting.NonLaserNativeHits(20, 0.75f, ref carry) == 15, "20 non-lasers at 0.75 native accuracy -> 15 hits (lasers excluded)");
++            Check(LaserTargeting.NonLaserNativeHits(0, 0.75f, ref carry) == 0, "0 non-lasers (lasers only) -> 0 ordinary hits");
++
++            // BuildingPriority: Cities > Weapons > Power > other.
++            Check(LaserTargeting.BuildingPriority(true, false, false) > LaserTargeting.BuildingPriority(false, true, false), "city outranks weapon");
++            Check(LaserTargeting.BuildingPriority(false, true, false) > LaserTargeting.BuildingPriority(false, false, true), "weapon outranks power");
++            Check(LaserTargeting.BuildingPriority(false, false, true) > LaserTargeting.BuildingPriority(false, false, false), "power outranks other");
++
++            // Strategy.Decide with lasers > 0 and weapons == 0: sets CommitTargetId (with HUMAN-FIRST) and reason "lasers-only".
++            var s = new StrategySettings();
++            var counters = DefensePlanner.EnhancedCounters();
++            var tBot = new SalvoTarget { PlayerId = 2, Name = "Bot", Score = 0.8f, IsHuman = false, Defenses = new Dictionary<string, int>(), DefensesSeen = true };
++            var tHuman = new SalvoTarget { PlayerId = 1, Name = "Human", Score = 0.75f, IsHuman = true, Defenses = new Dictionary<string, int>(), DefensesSeen = true };
++            var dLaserWar = Strategy.Decide(22, true, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
++                counters, -1000, 0, 0, s, lasers: 12);
++            Check(dLaserWar.Reason == "lasers-only" && !dLaserWar.Fire, "lasers > 0, weapons == 0 at war -> reason lasers-only, ordinary Fire=false");
++            Check(dLaserWar.CommitTargetId == 1 && dLaserWar.HumanFirst, "lasers-only still picks leading human as CommitTargetId (0.75 >= 0.9*0.8)");
++            Check(dLaserWar.Lasers == 12, "StrategyDecision records operational laser count");
++
++            var dLaserPeace = Strategy.Decide(15, false, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
++                counters, -1000, 0, 0, s, lasers: 5);
++            Check(dLaserPeace.Reason == "peace" && dLaserPeace.CommitTargetId == 1, "lasers-only in peace -> reason peace with CommitTargetId set");
++
++            var dNoWeapons = Strategy.Decide(22, true, new Dictionary<string, float>(), 0.7f, new List<SalvoTarget> { tBot, tHuman },
++                counters, -1000, 0, 0, s, lasers: 0);
++            Check(dNoWeapons.Reason == "no-weapons" && dNoWeapons.CommitTargetId == -1, "0 weapons and 0 lasers -> still no-weapons");
++        // Additional checks for Terra v0.28.1 #1 (probe recovery overriding remembered shields) and #2 (fallback-probe + backup-probe reservation).
++        // Append inside LaserTargetingRules() in AI/Tests/Program.cs.
++        {
++            // Terra v0.28.1 #1: RecoveryMinImpacts + full transition suppress -> shields unpowered -> probes pass -> resume (mixed & lasers-only).
++            int rec = LaserTargeting.RecoveryMinImpacts(8, 2);
++            Check(rec == 2, "recoveryMinImpacts with minImpacts=8, probeCount=2 -> 2 (reachable in 3-turn window)");
++            Check(LaserTargeting.RecoveryMinImpacts(8, 0) == 8, "probeCount 0 keeps full minImpacts");
++
++            // Step 1: suppressed on 40 remembered shields (or 10/10 stopped).
++            Check(LaserTargeting.TargetShielded(10, 10, 40, 10f, 8, 0.15f, rec), "transition 1: 10/10 stopped + 40 shields -> suppressed");
++            // Step 2: shields still up, 2 probes stopped after volley ages out -> stays suppressed.
++            Check(LaserTargeting.TargetShielded(2, 2, 40, 10f, 8, 0.15f, rec), "transition 2: 2/2 probes stopped with 40 remembered shields -> stays suppressed");
++            // Step 3: shields unpowered (still 40 remembered), 2 probes pass -> clears suppression!
++            Check(!LaserTargeting.TargetShielded(2, 0, 40, 10f, 8, 0.15f, rec), "transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)");
++            // Guard: 1 single passing shot below recoveryMin (2) does not prematurely clear 40-shield prior.
++            Check(LaserTargeting.TargetShielded(1, 0, 40, 10f, 8, 0.15f, rec), "1 passing shot below recoveryMin 2 keeps 40-shield suppression");
++            // Guard: 2 stopped shots with 0 remembered shields still does not falsely suppress below minImpacts (8).
++            Check(!LaserTargeting.TargetShielded(2, 2, 0, 10f, 8, 0.15f, rec), "2/2 stopped with 0 remembered shields stays unsuppressed below minImpacts");
++
++            // Terra v0.28.1 #2: ActiveLaserReserve covers fallback-capable probe + backup probe with mixed firing costs.
++            // Laser A (cost 300, probe with fallback) + Laser B (cost 300, backup probe) + Laser C (cost 200, backup probe), probeBudget = 1:
++            // A is in alwaysReserved (300); B & C in suppressedOnly -> top 1 (300) reserved -> total 600 >= A(fallback 300) + B(probe 300).
++            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 200, 300 }, 1) == 600,
++                "fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved");
++            Check(LaserTargeting.ActiveLaserReserve(new List<int>(), new List<int> { 200, 300, 300 }, 2) == 600,
++                "no fallback probes: reserves top 2 highest costs of {200,300,300} = 600");
++            Check(LaserTargeting.ActiveLaserReserve(new List<int> { 300 }, new List<int> { 300, 300 }, 0) == 300,
++                "probeBudget 0: reserves only unsuppressed/fallback lasers (300), releases suppressed-only");
++        }
++        // Additional checks for Terra v0.28 #2 (explicit probes with fallback + lasers-only cadence) and #3 (ordered candidate fallback).
++        // Append inside LaserTargetingRules() in AI/Tests/Program.cs.
++        {
++            // Terra #2: explicit probes reach shielded commit even when an unsuppressed fallback is in LOS.
++            var byScore2 = new List<int> { 2, 1, 3 };
++            var losBoth = new HashSet<int> { 1, 2, 3 };
++            var shieldedCommit = new HashSet<int> { 1 };
++            int probesAssigned = 0;
++            bool isProbe;
++            int slot0 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
++            Check(slot0 == 1 && isProbe && probesAssigned == 1, "probe slot 1 assigned to shielded commit despite fallback");
++            int slot1 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
++            Check(slot1 == 1 && isProbe && probesAssigned == 2, "probe slot 2 assigned to shielded commit despite fallback");
++            int slot2 = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 2, ref probesAssigned, out isProbe);
++            Check(slot2 == 2 && !isProbe && probesAssigned == 2, "laser 3 after probe budget goes to highest-scored unsuppressed fallback");
++
++            // Probe budget 0 -> no probes assigned even when commit is shielded; all go to fallback.
++            int zeroProbes = 0;
++            int slotZero = LaserTargeting.PickLaserSlot(1, byScore2, losBoth, shieldedCommit, true, 0, ref zeroProbes, out isProbe);
++            Check(slotZero == 2 && !isProbe && zeroProbes == 0, "probe budget 0 sends lasers straight to fallback");
++
++            // Lasers-only probe cadence: probes every 2nd turn when no ordinary weapons exist.
++            Check(LaserTargeting.ProbeAllowance(false, true, 2, lasersOnly: true, turn: 24) == 2, "lasers-only suppressed on even turn -> 2 probes");
++            Check(LaserTargeting.ProbeAllowance(false, true, 2, lasersOnly: true, turn: 25) == 0, "lasers-only suppressed on odd turn -> 0 probes");
++            Check(LaserTargeting.ProbeAllowance(false, true, 0, lasersOnly: true, turn: 24) == 0, "lasers-only with probeCount 0 -> 0 probes");
++            Check(LaserTargeting.ProbeAllowance(false, false, 2, lasersOnly: true, turn: 24) == 0, "lasers-only unsuppressed -> 0 probes");
++
++            // Shield destroyed / drained: once observed pass recovers, TargetShielded flips false and commit gets all lasers.
++            Check(!LaserTargeting.TargetShielded(8, 2, 15, 10f, 8, 0.15f), "shield destroyed/dry (75% observed pass) clears suppression despite remembered shields");
++
++            // Terra #3: OrderLaserCandidates puts primary first, then unsuppressed LOS enemies by score (skipping other shielded planets).
++            var shielded13 = new HashSet<int> { 1, 3 };
++            var ordProbe = LaserTargeting.OrderLaserCandidates(1, byScore2, losBoth, shielded13, true);
++            Check(ordProbe.Count == 2 && ordProbe[0] == 1 && ordProbe[1] == 2, "probe candidate order: commit first, unsuppressed fallback second, other shielded skipped");
++            var ordStrict = LaserTargeting.OrderLaserCandidates(1, byScore2, losBoth, shielded13, false);
++            Check(ordStrict.Count == 1 && ordStrict[0] == 1, "allowFallback=false keeps only primary candidate");
++            var ordEmpty = LaserTargeting.OrderLaserCandidates(1, byScore2, new HashSet<int>(), shielded13, true);
++            Check(ordEmpty.Count == 0, "no LOS -> empty candidate order");
++        }
++        }
++
+         private static void SalvoEstimateRules()
+         {
+             StrategySettings s = new StrategySettings { OverlapDefenses = 20f }; // CoverHalf 12, roll share 0.5 at 150
+@@ -1629,6 +1773,36 @@ namespace InterplanetaryAI.Tests
+             Check(LaserPolicy.ReleasedEnergy(600, 900, true) == 0 && LaserPolicy.ReleasedEnergy(600, -5, true) == 600, "the release is never negative");
+             Check(LaserPolicy.BuyBlocked("type_Laser", true) && !LaserPolicy.BuyBlocked("type_Laser", false), "no laser is bought while blind");
+             Check(!LaserPolicy.BuyBlocked("type_Railgun", true), "a railgun is bought blind as before");
++            // v0.28 (economy lane).
++            Check(LaserPolicy.BuyBlocked("type_Laser", false, true), "no laser is bought while the committed target is shielded");
++            Check(!LaserPolicy.BuyBlocked("type_Railgun", false, true), "a shielded target does not block a railgun");
++            Check(!LaserPolicy.BuyBlocked("type_Laser", false, false), "a laser is bought when sighted and unshielded");
++            Check(LaserPolicy.AtWeaponCap(40, 5, 45) && !LaserPolicy.AtWeaponCap(40, 4, 45), "lasers count toward the weapon cap");
++            Check(!LaserPolicy.AtWeaponCap(100, 100, 0), "cap 0 = no cap");
++            Check(LaserPolicy.CapBlocks(true, false, "type_Laser"), "at the cap no laser is bought");
++            Check(LaserPolicy.CapBlocks(true, true, "type_Railgun") && !LaserPolicy.CapBlocks(false, true, "type_Railgun"), "the cap blocks aimed weapons only at the cap");
++            Check(!LaserPolicy.CapBlocks(true, false, "type_AntiNuke"), "the cap leaves non-weapon types alone");
++            Check(LaserPolicy.PrecisionFactor("type_Laser", false, 1.5f) == 1.5f, "a laser gets the precision factor");
++            Check(LaserPolicy.PrecisionFactor("type_Missile", true, 1.5f) == 1.5f && LaserPolicy.PrecisionFactor("type_Railgun", false, 1.5f) == 1f,
++                "lock-on keeps 1.5, a railgun 1");
++            Check(!LaserPolicy.RefuseAfterFailures(2, 3) && LaserPolicy.RefuseAfterFailures(3, 3), "a failed urgent target is refused after 3 failures");
++            Check(!LaserPolicy.RefuseAfterFailures(99, 0), "retry limit 0 = never refuse");
++            Check(LaserPolicy.SightUrgent(12, 16, 4, false) && !LaserPolicy.SightUrgent(11, 16, 4, false), "sight is urgent from 4 turns before war");
++            Check(LaserPolicy.SightUrgent(5, 16, -1, true) && !LaserPolicy.SightUrgent(30, 16, -1, false), "lead -1: sight urgent only while blind at war");
++            HashSet<string> doneTechs = new HashSet<string> { "done" };
++            Func<string, bool> notDone = id => !doneTechs.Contains(id);
++            List<string> order = LaserPolicy.UrgentOrder(new List<string> { "counter" }, "sight", true, "laser", true, "shield", notDone);
++            Check(string.Join(",", order) == "sight,counter,laser,shield", "urgent order: sight, counters, lasers, shields: " + string.Join(",", order));
++            order = LaserPolicy.UrgentOrder(new List<string>(), "sight", false, "laser", false, "shield", notDone);
++            Check(order.Count == 0, "no urgent research without a reason");
++            order = LaserPolicy.UrgentOrder(new List<string> { "shield" }, "done", true, "laser", true, "shield", notDone);
++            Check(string.Join(",", order) == "shield,laser", "completed techs and duplicates are skipped: " + string.Join(",", order));
++            order = LaserPolicy.UrgentOrder(null, "sight", true, "", true, "shield", notDone);
++            Check(string.Join(",", order) == "sight,shield", "an empty tech id is skipped: " + string.Join(",", order));
++            Dictionary<string, int> noDefenses = new Dictionary<string, int> { { "bui_KineticDefense", 1 }, { "bui_IonDefense", 1 } };
++            List<string> allThree = new List<string> { "bui_KineticDefense", "bui_IonDefense", "bui_ShieldDefense" };
++            Check(DefensePlanner.ChooseBlind(noDefenses, allThree, 1.5f) == "bui_ShieldDefense", "with lasers on a shield comes early");
++            Check(DefensePlanner.ChooseBlind(noDefenses, allThree) == "bui_KineticDefense", "without lasers the shield weight is unchanged");
+ 
+             // Terra v0.16.1 #2: planet-pool drain guard (match 17 T24: pool 193k, drain ~22k, 12 turns to T36).
+             Check(!PlanetGuard.DrainAllowed(22000f, 2000f, 0, 193000, 12), "22k a turn already exceeds a 193k pool over 12 turns");
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index 50d0313..83c358c 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -51,5 +51,27 @@ laser-urgent-ignores-turn	Brain/Tempo.cs	&& fromTurn >= 0 && turn >= fromTurn;	&
+ laser-urgent-when-off	Brain/Tempo.cs	return lasersActive && !string.IsNullOrEmpty(laserTech)	return !string.IsNullOrEmpty(laserTech)	lasers off: no urgent
+ laser-release-everything	Brain/Tempo.cs	return Math.Max(0, upkeep - (lasersMayFire ? Math.Max(0, laserReserve) : 0));	return Math.Max(0, upkeep);	keeps 900 E
+ laser-release-keeps-in-peace	Brain/Tempo.cs	return Math.Max(0, upkeep - (lasersMayFire ? Math.Max(0, laserReserve) : 0));	return Math.Max(0, upkeep - Math.Max(0, laserReserve));	whole reservation is released
+-laser-bought-blind	Brain/Tempo.cs	return blind && IsLaserType(type);	return false;	no laser is bought while blind
++laser-bought-blind	Brain/Tempo.cs	return IsLaserType(type) && (blind || commitShielded);	return IsLaserType(type) && commitShielded;	no laser is bought while blind
+ intel-refund-any-purchase	Brain/Tempo.cs	if (inBatch && s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;	if (s.BatchTurn == turn && s.BatchBought > 0) s.BatchBought--;	native-minimum array
++laser-buy-ignores-shield	Brain/Tempo.cs	return IsLaserType(type) && (blind || commitShielded);	return IsLaserType(type) && blind;	committed target is shielded
++laser-outside-cap	Brain/Tempo.cs	return maxWeapons > 0 && aimedWeapons + Math.Max(0, lasers) >= maxWeapons;	return maxWeapons > 0 && aimedWeapons >= maxWeapons;	lasers count toward the weapon cap
++cap-ignores-lasers	Brain/Tempo.cs	return atCap && (aimedWeapon || IsLaserType(type));	return atCap && aimedWeapon;	at the cap no laser is bought
++laser-no-precision	Brain/Tempo.cs	return IsLaserType(type) ? Math.Max(0f, laserPrecision) : 1f;	return 1f;	a laser gets the precision factor
++sight-no-lead	Brain/Tempo.cs	return warBlind || (leadTurns >= 0 && turn >= warFromTurn - leadTurns);	return warBlind;	4 turns before war
++sight-after-counters	Brain/Tempo.cs	if (sightUrgent) add(sightTech);		urgent order
++no-shield-after-lasers	Brain/Tempo.cs	add(shieldTech);		urgent order
++shield-weight-ignored	Brain/DefensePlan.cs	if (defense == "bui_ShieldDefense" && shieldWeight >= 0f) weight = shieldWeight;		shield comes early
++neon-shield-observed	Brain/LaserTargeting.cs	return pass < minPassShare;	return false;	10/10 intercepted
++neon-shield-remembered	Brain/LaserTargeting.cs	return shieldFullCover > 0f && knownShields >= shieldFullCover;	return false;	10 remembered shields
++neon-fallback-not-strict	Brain/LaserTargeting.cs	if (!allowFallback || enemiesByScore == null) return -1;	if (enemiesByScore == null) return -1;	L1a strict
++neon-fallback-suppressed	Brain/LaserTargeting.cs	if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) return enemyId;	if (validLosIds.Contains(enemyId)) return enemyId;	all enemies shielded
++neon-probe-any-turn	Brain/LaserTargeting.cs	if (ordinaryFire) return probeCount;	return probeCount;	held turn + suppressed
++neon-release-no-sentinel	Brain/LaserTargeting.cs	if (totalLaserReserve >= ReserveErrorSentinel || activeLaserReserve >= ReserveErrorSentinel) return 0;	if (false) return 0;	fail-closed on total reserve sentinel
++neon-lasers-only-no-commit	Brain/Strategy.cs	if (best == null || (weapons <= 0 && lasers <= 0))	if (best == null || weapons <= 0)	lasers-only
++research-never-refused	Brain/Tempo.cs	return limit > 0 && failures >= limit;	return false;	refused after 3 failures
++laser-explicit-probe	Brain/LaserTargeting.cs	if (commitId >= 0 && IsSuppressed(suppressedIds, commitId) && probesAssigned < probeBudget && validLosIds.Contains(commitId))	if (false)	probe slot 1 assigned to shielded commit despite fallback
++laser-only-probe-cadence	Brain/LaserTargeting.cs	if (lasersOnly && lasersOnlyEvery > 0 && turn >= 0 && turn % lasersOnlyEvery == 0) return probeCount;	if (false) return probeCount;	lasers-only suppressed on even turn -> 2 probes
++laser-order-skips-shielded	Brain/LaserTargeting.cs	if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) order.Add(enemyId);	if (validLosIds.Contains(enemyId)) order.Add(enemyId);	probe candidate order: commit first, unsuppressed fallback second, other shielded skipped
++laser-probe-recovery	Brain/LaserTargeting.cs	if (recoveryMinImpacts > 0 && observedImpacts >= recoveryMinImpacts && pass >= minPassShare) return false;	if (false) return false;	transition 3: 2/2 probes pass overrides 40 remembered shields (mixed & lasers-only)
++laser-reserve-always	Brain/LaserTargeting.cs	foreach (int c in alwaysReservedCosts) if (c > 0) sum += c;	foreach (int c in alwaysReservedCosts) if (c < 0) sum += c;	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved
++laser-reserve-top-cost	Brain/LaserTargeting.cs	sorted.Sort((a, b) => b.CompareTo(a));	sorted.Sort((a, b) => a.CompareTo(b));	fallback-capable probe (300) + top 1 backup probe of {200,300} = 600 reserved
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 0e471cb..525db74 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -181,8 +181,16 @@ def evaluate(rows, human="jogi", only=None):
+     v23 = [r for r in inits if build_version(r.get("build")) >= (0, 23)]
+     fires = [r for r in rows if r.get("e") == "fire" and r.get("ai") in ais and r.get("firingHits", 0) + r.get("firingMisses", 0) > 0]
+     early = [r for r in fires if r["t"] <= 26]
++    # v0.28 (Terra v0.28 #8): the gate keeps the predeclared measure (ordinary weapons' primary trajectories), so it stays
++    # comparable with its baseline; lasers selected at the human (selection, not payment or impact) are reported beside it.
++    laser_fire = [r for r in rows if r.get("e") == "laser-fire" and r.get("ai") in ais]
++    laser_aimed = sum((r.get("selectedByTarget") or {}).get(human, 0) for r in laser_fire if r.get("t", 99) <= 26)
+     aimed = sum((r.get("primaryByTarget") or {}).get(human, 0) for r in early) / max(1, len(ais))
+     first = min([r["t"] for r in fires if (r.get("primaryByTarget") or {}).get(human, 0) > 0] or [0])
++    if any("selectedByTarget" in r for r in laser_fire):
++        first_laser = min([r["t"] for r in laser_fire if (r.get("selectedByTarget") or {}).get(human, 0) > 0] or [0])
++        gate(res, "INFO I8 with lasers", "INFO", "%.0f per AI with lasers selected at the human through T26 (%d laser selections); first laser selection at the human T%d" % (
++            aimed + laser_aimed / max(1, len(ais)), laser_aimed, first_laser))
+     last_t = max([r.get("t", 0) for r in rows if isinstance(r.get("t"), int)] or [0])
+     if not v23:
+         gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "before v0.23 (this log: %.0f per AI, first volley T%d)" % (aimed, first))
+@@ -271,6 +279,23 @@ def evaluate(rows, human="jogi", only=None):
+             min(r.get("t", 0) for r in lf) if lf else "-", sum(r.get("aimed", 0) for r in lf), sum(r.get("selected", r.get("fired", 0)) for r in lf),
+             len(paid), sum(r.get("energyPaid", 0) for r in paid), len(lp) - len(paid))
+         gate(res, "INFO lasers", "INFO" if paid else "UNTESTED", detail if paid else "no laser paid a shot (%s)" % detail)
++        # v0.28: lasers held back at a shielded target, probe shots, and purchases refused for a shielded commit.
++        if any("suppressed" in r for r in lf):
++            gate(res, "INFO lasers held at shields", "INFO", "%d lasers held for shields with a target, %d idle at assignment (every target shielded), %d probe selections (paid shots: laser-paid), %d energy released; %d laser purchase options refused" % (
++                sum(r.get("suppressed", 0) for r in lf), sum(r.get("suppressedIdle", 0) for r in lf), sum(r.get("probed", 0) for r in lf), sum(r.get("releasedLaserEnergy", 0) for r in lf),
++                sum(r.get("laserShieldBlocked", 0) for r in rows if r.get("e") == "director" and r.get("ai") in ais)))
++    # v0.28: when each AI first queued the sight / laser / shield technologies (research records).
++    techs = {}
++    for r in rows:
++        if r.get("e") == "research" and r.get("ai") in ais:
++            for key in ("sight", "laser", "shield"):
++                if r.get(key) and (r["ai"], key) not in techs:
++                    techs[(r["ai"], key)] = r.get("t")
++            if r.get("target") == "tec_AdvancedSignalProcessing" and (r["ai"], "sight") not in techs:
++                techs[(r["ai"], "sight")] = r.get("t")
++    if techs:
++        gate(res, "INFO urgent research queued", "INFO", "; ".join("%s %s" % (ai, ", ".join("%s T%s" % (k, techs[(ai, k)]) for k in ("sight", "laser", "shield")
++                                                                                       if (ai, k) in techs)) for ai in sorted({a for a, _ in techs})))
+     pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
+     if pf:
+         gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
+@@ -521,6 +546,12 @@ def selftest():
+     checks.append(("40 aimed by T26 FAILs I8", status(late, i8) == "FAIL"))
+     checks.append(("120 aimed by T26 PASSes I8", status(late + [vol(19, 40), vol(20, 40)], i8) == "PASS"))
+     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
++    lzr = lambda t, n: {"e": "laser-fire", "ai": "X", "t": t, "lasers": n, "aimed": n, "selected": n, "selectedByTarget": {"jogi": n}}
++    checks.append(("I8 keeps its predeclared measure: lasers do not pass it", status(late + [vol(19, 40), lzr(20, 40)], i8) == "FAIL"))
++    i8l = "INFO I8 with lasers"
++    info = lambda rs: [d for g, s_, d in evaluate(rs, only=None) if g == i8l]
++    checks.append(("lasers at the human are reported beside I8", any(d.startswith("120 per AI") for d in info(late + [vol(19, 40), lzr(20, 40)]))))
++    checks.append(("lasers after T26 are not in the I8 laser line", any(d.startswith("80 per AI") for d in info(late + [vol(19, 40), lzr(27, 40)]))))
+     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
+     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
+     i11 = "I11 material banked while energy is short"
+diff --git a/AI/Brain/LaserTargeting.cs b/AI/Brain/LaserTargeting.cs
+new file mode 100644
+index 0000000..cfbc025
+--- /dev/null
++++ b/AI/Brain/LaserTargeting.cs
+@@ -0,0 +1,167 @@
++using System;
++using System.Collections.Generic;
++
++namespace InterplanetaryAI.Brain
++{
++    // v0.28 firing-side pure rules for lasers:
++    //  1. Suppress regular lasers against a target whose shields intercept them (observed rate or remembered shields),
++    //     allowing cheap probes on ordinary volley turns so the AI detects when shields drop or run dry.
++    //  2. Aim each laser at the committed target first, falling back by enemy score among unsuppressed enemies in LOS
++    //     when allowFallback is enabled (L1b).
++    //  3. Release suppressed/idle laser firing upkeep safely (fail-closed on sentinel/error values).
++    //  4. Compute non-laser native hit goal when AccuracyOverride is off so lasers never inflate or steal ordinary slots.
++    public static class LaserTargeting
++    {
++        public const int ReserveErrorSentinel = int.MaxValue / 4;
++
++        // Recovery threshold a probe cadence can actually reach within the ledger's rolling window (Terra v0.28.1 #1).
++        public static int RecoveryMinImpacts(int minImpacts, int probeCount)
++        {
++            if (probeCount <= 0) return Math.Max(1, minImpacts);
++            int rec = Math.Max(1, probeCount);
++            return minImpacts > 0 ? Math.Min(minImpacts, rec) : rec;
++        }
++
++        // True when a target's defenses stop regular lasers (wea_Laser):
++        //  - Primary (observed): once at least minImpacts shots landed on this target, raw observed pass < minPassShare.
++        //  - Recovery (Terra v0.28.1 #1): once at least recoveryMinImpacts probe shots landed and pass >= minPassShare,
++        //    observed truth overrides the remembered-shield prior even below minImpacts (e.g. visible unpowered shields).
++        //  - Prior (before enough impacts observed): remembered Shield Defense count reaches shieldFullCover.
++        public static bool TargetShielded(int observedImpacts, int observedIntercepted, int knownShields,
++            float shieldFullCover, int minImpacts, float minPassShare, int recoveryMinImpacts = 0)
++        {
++            if (minPassShare <= 0f) return false;
++            if (observedImpacts > 0)
++            {
++                int stopped = Math.Max(0, Math.Min(observedImpacts, observedIntercepted));
++                float pass = 1f - stopped / (float)observedImpacts;
++                if (minImpacts > 0 && observedImpacts >= minImpacts) return pass < minPassShare;
++                if (recoveryMinImpacts > 0 && observedImpacts >= recoveryMinImpacts && pass >= minPassShare) return false;
++            }
++            return shieldFullCover > 0f && knownShields >= shieldFullCover;
++        }
++
++        // Choose a target player id for one laser from the planets in its line of sight (validLosIds).
++        // Prefers commitId when in LOS and unsuppressed; if allowFallback is true (L1b), falls back to the highest-scored
++        // unsuppressed enemy in LOS. Returns -1 when no unsuppressed target is reachable.
++        public static int PickLaserTarget(int commitId, IList<int> enemiesByScore, ICollection<int> validLosIds,
++            ICollection<int> suppressedIds, bool allowFallback)
++        {
++            if (validLosIds == null || validLosIds.Count == 0) return -1;
++            if (commitId >= 0 && validLosIds.Contains(commitId) && !IsSuppressed(suppressedIds, commitId))
++            {
++                return commitId;
++            }
++            if (!allowFallback || enemiesByScore == null) return -1;
++            foreach (int enemyId in enemiesByScore)
++            {
++                if (enemyId == commitId) continue;
++                if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) return enemyId;
++            }
++            return -1;
++        }
++
++        // Decide primary target for one laser slot in a fleet (Terra v0.28 #2):
++        //  - If commit is suppressed, in LOS, and probesAssigned < probeBudget: explicitly assign commit as a probe
++        //    EVEN WHEN unsuppressed fallbacks exist, so shielded commits are still re-evaluated.
++        //  - Otherwise delegate to PickLaserTarget (commit if unsuppressed, else highest-scored unsuppressed fallback).
++        public static int PickLaserSlot(int commitId, IList<int> enemiesByScore, ICollection<int> validLosIds,
++            ICollection<int> suppressedIds, bool allowFallback, int probeBudget, ref int probesAssigned, out bool isProbe)
++        {
++            isProbe = false;
++            if (validLosIds == null || validLosIds.Count == 0) return -1;
++            if (commitId >= 0 && IsSuppressed(suppressedIds, commitId) && probesAssigned < probeBudget && validLosIds.Contains(commitId))
++            {
++                probesAssigned++;
++                isProbe = true;
++                return commitId;
++            }
++            return PickLaserTarget(commitId, enemiesByScore, validLosIds, suppressedIds, allowFallback);
++        }
++
++        // Ordered enemy player IDs for one laser to scan for a visible reachable building (Terra v0.28 #3).
++        // Primary comes first (may be suppressed for an explicit probe); when allowFallback is true, remaining
++        // unsuppressed enemies in LOS follow in enemiesByScore order so a primary planet with no visible building
++        // falls back cleanly without scanning other shielded planets.
++        public static List<int> OrderLaserCandidates(int primaryId, IList<int> enemiesByScore, ICollection<int> validLosIds,
++            ICollection<int> suppressedIds, bool allowFallback)
++        {
++            List<int> order = new List<int>();
++            if (validLosIds == null || validLosIds.Count == 0) return order;
++            if (primaryId >= 0 && validLosIds.Contains(primaryId)) order.Add(primaryId);
++            if (!allowFallback || enemiesByScore == null) return order;
++            foreach (int enemyId in enemiesByScore)
++            {
++                if (enemyId == primaryId) continue;
++                if (validLosIds.Contains(enemyId) && !IsSuppressed(suppressedIds, enemyId)) order.Add(enemyId);
++            }
++            return order;
++        }
++
++        // Cheap probe shots allowed against a suppressed committed target:
++        //  - Mixed armies: on ordinary volley turns (ordinaryFire == true).
++        //  - Lasers-only armies (no ordinary weapons, so ordinaryFire is always false): every lasersOnlyEvery turns (Terra v0.28 #2).
++        public static int ProbeAllowance(bool ordinaryFire, bool targetSuppressed, int probeCount,
++            bool lasersOnly = false, int turn = 0, int lasersOnlyEvery = 2)
++        {
++            if (!targetSuppressed || probeCount <= 0) return 0;
++            if (ordinaryFire) return probeCount;
++            if (lasersOnly && lasersOnlyEvery > 0 && turn >= 0 && turn % lasersOnlyEvery == 0) return probeCount;
++            return 0;
++        }
++
++        // Total firing energy to keep reserved across the laser fleet (Terra v0.28.1 #2):
++        //  - alwaysReservedCosts: lasers with an unsuppressed primary target PLUS explicit probe lasers that also carry an
++        //    unsuppressed fallback candidate (so a probe that falls back cannot free a slot for a backup probe unreserved).
++        //  - suppressedOnlyCosts: lasers whose ONLY candidate is a suppressed target; reserves the top probeBudget highest
++        //    costs so mixed firing-cost upgrades never under-reserve.
++        public static int ActiveLaserReserve(IList<int> alwaysReservedCosts, IList<int> suppressedOnlyCosts, int probeBudget)
++        {
++            int sum = 0;
++            if (alwaysReservedCosts != null)
++            {
++                foreach (int c in alwaysReservedCosts) if (c > 0) sum += c;
++            }
++            if (probeBudget > 0 && suppressedOnlyCosts != null && suppressedOnlyCosts.Count > 0)
++            {
++                List<int> sorted = new List<int>(suppressedOnlyCosts.Count);
++                foreach (int c in suppressedOnlyCosts) if (c > 0) sorted.Add(c);
++                sorted.Sort((a, b) => b.CompareTo(a));
++                int take = Math.Min(probeBudget, sorted.Count);
++                for (int i = 0; i < take; i++) sum += sorted[i];
++            }
++            return sum;
++        }
++
++        // Energy from suppressed/idle lasers that can safely be released back to construction/other weapons.
++        // Fail-closed: returns 0 if either reserve count failed (sentinel or negative).
++        public static int SuppressedLaserRelease(int totalLaserReserve, int activeLaserReserve, int availableUpkeep)
++        {
++            if (totalLaserReserve < 0 || activeLaserReserve < 0) return 0;
++            if (totalLaserReserve >= ReserveErrorSentinel || activeLaserReserve >= ReserveErrorSentinel) return 0;
++            int unused = Math.Max(0, totalLaserReserve - activeLaserReserve);
++            return Math.Min(Math.Max(0, availableUpkeep), unused);
++        }
++
++        // Native ordinary-weapon hit count when AccuracyOverride is off and lasers are active: computed from non-laser
++        // live weapons only so lasers neither inflate Hits nor steal ordinary hit slots.
++        public static int NonLaserNativeHits(int nonLaserLive, float nativeAccuracy, ref float carry)
++        {
++            return AccuracyPlan.PlannedHits(nonLaserLive, nativeAccuracy, ref carry);
++        }
++
++        // Target building priority for laser aiming (0.5 AoE, exact hit): Cities > Weapons > Power > other.
++        public static int BuildingPriority(bool isCity, bool isWeapon, bool isPower)
++        {
++            if (isCity) return 3;
++            if (isWeapon) return 2;
++            if (isPower) return 1;
++            return 0;
++        }
++
++        private static bool IsSuppressed(ICollection<int> suppressedIds, int playerId)
++        {
++            return suppressedIds != null && suppressedIds.Contains(playerId);
++        }
++    }
++}

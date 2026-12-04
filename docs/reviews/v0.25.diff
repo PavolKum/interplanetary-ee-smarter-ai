@@ -1,0 +1,322 @@
+diff --git a/AI/Brain/Director.cs b/AI/Brain/Director.cs
+index 8d0b27a..6664ee4 100644
+--- a/AI/Brain/Director.cs
++++ b/AI/Brain/Director.cs
+@@ -206,6 +206,23 @@ namespace InterplanetaryAI.Brain
+             return Math.Max(0, (int)(share * turnStartMaterial) - Math.Max(0, spentThisTurn));
+         }
+ 
++        // v0.25 (matches 31-33): energy, not material, binds. Material is banked in glut while last turn's energy was spent down
++        // to at most maxLeftShare of its budget. Match 33 Core T16-T23: 24-109 energy left of 2.1-3.6k a turn while the bank grew
++        // from 15k to 40k material, 24 Floating Plants unchanged for eight turns, weapons built that it could not pay to fire.
++        // Matches 31, 32 and 33 had 20, 12 and 18 such AI-turns. maxLeftShare <= 0 = off.
++        public static bool IsEnergyBound(int lastEnergyLeft, int lastEnergyBudget, bool materialGlut, float maxLeftShare)
++        {
++            if (maxLeftShare <= 0f || lastEnergyBudget <= 0 || !materialGlut) return false;
++            return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;
++        }
++
++        // v0.25: energy the power-first step may still spend this turn: up to share x the turn's energy.
++        public static int PowerFirstRoom(float share, int turnStartEnergy, int spentThisTurn)
++        {
++            if (share <= 0f || turnStartEnergy <= 0) return 0;
++            return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));
++        }
++
+         // v0.16.2: the energy-glut weights (energy gains worth nothing) apply in energy glut and while material binds, unless
+         // power slots run short: then plants stay buyable for their slots (a mine needs one). Terra v0.16.2 #2: the slot
+         // exception covers the energy glut as well (v0.16.1 scored plants 0 in glut whatever the slots).
+diff --git a/AI/Brain/Tempo.cs b/AI/Brain/Tempo.cs
+index ebda7bf..f55d732 100644
+--- a/AI/Brain/Tempo.cs
++++ b/AI/Brain/Tempo.cs
+@@ -32,6 +32,17 @@ namespace InterplanetaryAI.Brain
+             return energyIncome * energyFactor <= maxEnergyPerMaterial * materialIncome * materialFactor;
+         }
+ 
++        // v0.25 (match 33: Core queued two Rare Material copies at T14 on 4,050 energy and 4,014 material; material income went
++        // to 9,014, energy fell to 3,475, and the bank grew to 40k unused material by T21). One more copy (energy x energyFactor,
++        // material x materialFactor) is allowed only while the projected energy income stays at or above minEnergyPerMaterial x
++        // the projected material income. Match 32 Junker's two copies at T23 (7,894 energy, 5,285 material) both pass.
++        // minEnergyPerMaterial <= 0 = off.
++        public static bool RareMaterialBalanced(float energyIncome, float materialIncome, float energyFactor, float materialFactor, float minEnergyPerMaterial)
++        {
++            if (minEnergyPerMaterial <= 0f) return true;
++            return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;
++        }
++
+         // v0.24 (match 32: Corona, material-bound, left a free slot empty at T26-T28 because it was reserved for Jamming):
+         // an allowed Rare Material project takes the Jamming room while the AI is material-bound.
+         public static bool RareMaterialTakesSlot(bool allowed, bool materialBound, bool leavesJammingRoom)
+diff --git a/AI/DirectorPatches.cs b/AI/DirectorPatches.cs
+index 0963d6d..4b67a4b 100644
+--- a/AI/DirectorPatches.cs
++++ b/AI/DirectorPatches.cs
+@@ -159,6 +159,8 @@ namespace InterplanetaryAI
+             public int LastMaterialLeft, LastMaterialBudget;
+             public bool MaterialBound;
+             public int ExtractionFirstMaterial, ExtractionFirstBought;
++            public bool EnergyBound;                // v0.25: material glut with last turn's energy spent
++            public int PowerFirstEnergy, PowerFirstBought;
+             public float ExtractionCeiling = -1f;   // material income the planet sustains to PlanetGuardHorizonTurn (-1 unlimited)
+             public readonly Dictionary<string, int> ExtractionFirstQueued = new Dictionary<string, int>(); // building id -> queued by step 2b
+             public int EnergyAtStart;               // energy at construction start, before the defense reserve and repairs
+@@ -739,6 +741,11 @@ namespace InterplanetaryAI
+             bool repaired = RepairAfterReserve(core, d, goalPending ? economy.GoalEnergyCost : 0, goalPending ? economy.GoalMaterialCost : 0);
+             d.TurnStartEnergy = core.Resources.Energy;
+             d.TurnStartMaterial = core.Resources.Material;
++            // v0.25: energy binds (turn-start material glut, last turn's energy spent) -> the power-first step 3e.
++            d.EnergyBound = Plugin.PowerFirstShare.Value > 0f && Plugin.MaterialGlutRatio.Value > 0f && d.Turn >= Plugin.MaterialBoundFromTurn.Value
++                && EconomyDirector.IsEnergyBound(d.LastEnergyLeft, d.LastEnergyBudget,
++                    EconomyDirector.IsMaterialGlut(d.TurnStartMaterial, d.TurnStartEnergy, Plugin.MaterialGlutRatio.Value, Plugin.MaterialGlutMin.Value),
++                    Plugin.EnergyBoundLeftShare.Value);
+             d.Funded = repaired;
+         }
+ 
+@@ -868,6 +875,18 @@ namespace InterplanetaryAI
+                 d.FailedThisTurn.Add("extraction-first");
+             }
+ 
++            // 3e. v0.25 (matches 31-33): energy binds. Economy comes after defenses and weapons, so plants got the leftovers, and
++            // with every turn's energy already spent there were none: match 33 Core held 24 Floating Plants from T14 to T22 on
++            // 3.3-4.0k energy a turn while it banked 40k material and built weapons it could not pay to fire. While energy
++            // binds, up to PowerFirstShare of the turn's energy goes to plants and energy yield upgrades before defenses and
++            // weapons. After the anti-nuke and counter-defense steps, as extraction first is.
++            if (d.EnergyBound && !d.FailedThisTurn.Contains("power-first")
++                && EconomyDirector.PowerFirstRoom(Plugin.PowerFirstShare.Value, d.TurnStartEnergy, d.PowerFirstEnergy) > 0)
++            {
++                if (TryEconomy(construction, core, economy, d, false, true)) return true;
++                d.FailedThisTurn.Add("power-first");
++            }
++
+             // 4. Defenses: known threats, damage taken, and at war a floor scaled to what we own (v0.5).
+             if (d.OwnDefenses + d.DefensesThisTurn < d.DesiredDefenses && d.DefensesThisTurn < d.DefenseTurnCap && d.SlotsLeft > 0 && !d.FailedThisTurn.Contains("defense"))
+             {
+@@ -1393,7 +1412,7 @@ namespace InterplanetaryAI
+ 
+         // v0.16.2: extractionFirst = the material-binds step (2b): extraction-only options, within ExtractionFirstRoom.
+         private static bool TryEconomy(AIConstruction construction, AICore core, EconomyPatches.AiEconomyState economy, DirectorState d,
+-            bool extractionFirst = false)
++            bool extractionFirst = false, bool powerFirst = false)
+         {
+             List<EconOption> options = new List<EconOption>();
+             float planetFactor = EconomyDirector.PlanetMaterialFactor(core.PlayerData.ResourceHandler.PlanetMaterial, d.MaterialIncome, 10);
+@@ -1408,6 +1427,14 @@ namespace InterplanetaryAI
+                     d.MaterialIncome, d.ExtractionCeiling);
+                 if (options.Count == 0 || extractionRoom <= 0) return false;
+             }
++            int powerRoom = int.MaxValue;
++            if (powerFirst)
++            {
++                // v0.25: the energy-binds step (3e): energy-only options (plants, energy yield upgrades), within PowerFirstRoom.
++                options.RemoveAll(o => !EconomyDirector.IsEnergyOnly(o));
++                powerRoom = EconomyDirector.PowerFirstRoom(Plugin.PowerFirstShare.Value, d.TurnStartEnergy, d.PowerFirstEnergy);
++                if (options.Count == 0 || powerRoom <= 0) return false;
++            }
+             // Terra v0.16.2 #1: a mine queued by step 3d leaves MaterialBoundMinSlots power slots for the defenses after it.
+             int slotsForOptions = extractionFirst ? d.SlotsLeft - Math.Max(0, Plugin.MaterialBoundMinSlots.Value) : d.SlotsLeft;
+ 
+@@ -1426,8 +1453,8 @@ namespace InterplanetaryAI
+                     && EconomyDirector.IsMaterialGlut(d.TurnStartMaterial, d.TurnStartEnergy, Plugin.MaterialGlutRatio.Value, Plugin.MaterialGlutMin.Value),
+                 // v0.16.2: while material binds, energy gains are worth nothing (the glut weights) unless power slots run short
+                 // (Terra v0.16.2 #2: the slot exception holds for the energy glut too, so a plant for slots stays buyable).
+-                EnergyGlut = extractionFirst
+-                    || EconomyDirector.UseGlutWeights(d.EnergyGlut, d.MaterialBound, d.SlotsLeft, Plugin.MaterialBoundMinSlots.Value),
++                EnergyGlut = !powerFirst && (extractionFirst
++                    || EconomyDirector.UseGlutWeights(d.EnergyGlut, d.MaterialBound, d.SlotsLeft, Plugin.MaterialBoundMinSlots.Value)),
+                 SustainableMaterialIncome = d.SustainableMaterial,
+                 EnergySaturation = Plugin.EnergySaturation.Value,
+                 MaterialReserve = d.MaterialReserve,
+@@ -1436,6 +1463,7 @@ namespace InterplanetaryAI
+                 Opening = d.Turn <= 3,
+             };
+             if (extractionFirst) balance.MaterialBudget = Math.Min(balance.MaterialBudget, extractionRoom + Math.Max(0, d.MaterialReserve));
++            else if (powerFirst) balance.EnergyBudget = Math.Min(balance.EnergyBudget, powerRoom);
+             else
+             {
+                 d.MaterialGlut = balance.MaterialGlut;
+@@ -1455,7 +1483,9 @@ namespace InterplanetaryAI
+                         if (d.ScienceIncome >= 0f) d.ScienceIncome += best.NextTurnScience;
+                         d.PlanetDrain += Math.Max(0f, best.PlanetDrainAdd); // v0.16.1
+                     }
+-                    if (EconomyDirector.IsEnergyOnly(best)) d.PowerEnergySpent += best.Energy;
++                    // v0.25: power-first energy is an investment, not unspent energy (it must not read as energy glut next turn).
++                    if (powerFirst) { d.PowerFirstEnergy += best.Energy; d.PowerFirstBought++; }
++                    else if (EconomyDirector.IsEnergyOnly(best)) d.PowerEnergySpent += best.Energy;
+                     if (extractionFirst)
+                     {
+                         d.ExtractionFirstMaterial += best.Material;
+@@ -1897,6 +1927,9 @@ namespace InterplanetaryAI
+                     int duration = p.duration != null && p.duration.IsValueSet ? p.duration.Value : 6;
+                     bool allowed = SlotPolicy.RareMaterialAllowed(d.RareMaterialActive, Plugin.RareMaterialMax.Value, d.Turn, duration, d.WarTurn,
+                         Plugin.RareMaterialEndLead.Value, d.War, d.MaterialBound);
++                    // v0.25: not while it would leave energy income under RareMaterialMinEnergyPerMaterial x material income.
++                    allowed = allowed && SlotPolicy.RareMaterialBalanced(d.EnergyIncome, d.MaterialIncome, FloatValue(p.turn_yield_energy_multiplier_global, 1f),
++                        FloatValue(p.turn_yield_material_multiplier_global, 1f), Plugin.RareMaterialMinEnergyPerMaterial.Value);
+                     return SlotPolicy.RareMaterialTakesSlot(allowed, d.MaterialBound, leavesJamming); // v0.24
+                 }
+                 return leavesJamming;
+@@ -3423,6 +3456,7 @@ namespace InterplanetaryAI
+                 .Int("warTurn", d.WarTurn).Bool("lossless", d.LosslessDone).Int("permanentProjects", d.PermanentProjects)
+                 .Int("jamming", d.JammingActive).Int("sstar", d.SstarActive).Int("rareMaterial", d.RareMaterialActive)
+                 .Int("extractionBlocked", d.ExtractionBlocked).Int("intelBatchSize", MemoryOf(core.PlayerData.PlayerID).Intel.BatchSize).Int("projectSlotsFree", d.ProjectSlotsFree)
++                .Bool("energyBound", d.EnergyBound).Int("powerFirstEnergy", d.PowerFirstEnergy).Int("powerFirstBought", d.PowerFirstBought) // v0.25
+                 .Bool("materialBound", d.MaterialBound).Int("extractionFirstMaterial", d.ExtractionFirstMaterial).Int("extractionFirstBought", d.ExtractionFirstBought) // v0.16.2
+                 .Int("projectSlotsTotal", d.ProjectSlotsTotal).Str("projectSlots", d.ProjectSlots).Int("permanentsBlocked", d.PermanentsBlocked)
+                 .Str("intelPolicy", d.IntelPolicy).Int("intelAllowed", d.IntelAllowed)
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index 9a91156..7f51dbd 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.24.0</Version>
++    <Version>0.25.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index da55c96..5badc29 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.24.0";
++        public const string VERSION = "0.25.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -350,6 +350,9 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<int> MaterialBoundFromTurn;      // v0.16.2
+         internal static ConfigEntry<int> MaterialBoundMinSlots;      // v0.16.2
+         internal static ConfigEntry<float> ExtractionFirstShare;     // v0.16.2
++        internal static ConfigEntry<float> PowerFirstShare;          // v0.25
++        internal static ConfigEntry<float> EnergyBoundLeftShare;     // v0.25
++        internal static ConfigEntry<float> RareMaterialMinEnergyPerMaterial; // v0.25
+         internal static ConfigEntry<float> AntiNukeCityValue;
+         internal static ConfigEntry<int> NukeMemoryTurns;
+         internal static ConfigEntry<float> CoverageCityValue;
+@@ -794,6 +797,12 @@ namespace InterplanetaryAI
+             MaterialBoundFromTurn = Config.Bind("Director", "MaterialBoundFromTurn", 6, "v0.16.2: first turn the material-binds rule applies (the opening has its own plant/slot rules).");
+             MaterialBoundMinSlots = Config.Bind("Director", "MaterialBoundMinSlots", 4,
+                 "v0.16.2: with fewer free power slots than this, plants stay buyable while material binds or energy is in glut (a mine needs a slot), and a mine bought by the extraction-first step leaves this many slots for the defenses.");
++            PowerFirstShare = Config.Bind("Director", "PowerFirstShare", 0.4f,
++                "v0.25: while energy binds (material banked in glut, last turn's energy spent), up to this share of the turn's energy goes to plants and energy yield upgrades before defenses and weapons. Match 33: Core kept 24 Floating Plants for eight turns on 3.3-4.0k energy while it banked 40k material. 0 = off.");
++            EnergyBoundLeftShare = Config.Bind("Director", "EnergyBoundLeftShare", 0.1f,
++                "v0.25: energy binds when last turn ended with at most this share of its energy unspent while material is in glut (MaterialGlutRatio, MaterialGlutMin).");
++            RareMaterialMinEnergyPerMaterial = Config.Bind("Director", "RareMaterialMinEnergyPerMaterial", 0.6f,
++                "v0.25: another Rare Material copy (material x1.3, energy x0.95) is queued only while the projected energy income stays at or above this many times the projected material income. Match 33: two copies at T14 took material income from 4.0k to 9.0k on 3.5k energy. 0 = off.");
+             ExtractionFirstShare = Config.Bind("Director", "ExtractionFirstShare", 0.35f,
+                 "v0.16.2: while material binds, up to this share of the turn's material goes to extraction (mines, mine yield upgrades, material projects) before intel, defenses and weapons, while material income is below what the planet sustains to MaterialHorizonTurn. The planet drain guard still applies. 0 = off.");
+             if (migrated.Value == "0.14")
+@@ -826,6 +835,7 @@ namespace InterplanetaryAI
+                 if (MaxWeapons.Value == 30) { MaxWeapons.Value = 45; Log.LogInfo("MaxWeapons: 30 -> 45 (once)."); }
+                 migrated.Value = "0.24";
+             }
++            if (migrated.Value == "0.24") migrated.Value = "0.25"; // v0.25: new settings only, nothing moves
+ 
+             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
+                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index 202c0e1..49bd2b3 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -1662,6 +1662,12 @@ namespace InterplanetaryAI.Tests
+             Check(SlotPolicy.SstarAllowed(10743f, 4345f, 1.3f, 0.9f, 0f), "guard off: allowed");
+             Check(SlotPolicy.SstarAllowed(30000f, 0f, 1.3f, 0.9f, 2.5f), "planet dry, no material income: nothing to lose");
+             Check(!SlotPolicy.SstarAllowed(29401f, 3910f, 1.3f, 0.9f, 2.5f), "Corona at T24: no more");
++            // v0.25: Rare Material balance guard (match 33 Core T14: 4,050 energy, 4,014 material; minimum 0.6).
++            Check(SlotPolicy.RareMaterialBalanced(4050f, 4014f, 0.95f, 1.3f, 0.6f), "Rare Material first copy: 3848 energy against 5218 material, 0.74");
++            Check(!SlotPolicy.RareMaterialBalanced(3848f, 5218f, 0.95f, 1.3f, 0.6f), "Rare Material second copy: 3655 against 6783, 0.54: no");
++            Check(SlotPolicy.RareMaterialBalanced(7499f, 6870f, 0.95f, 1.3f, 0.6f), "m32 Junker second copy: 7124 against 8931, 0.80: kept");
++            Check(SlotPolicy.RareMaterialBalanced(3848f, 5218f, 0.95f, 1.3f, 0f), "Rare Material balance guard off: allowed");
++            Check(SlotPolicy.RareMaterialBalanced(100f, 0f, 0.95f, 1.3f, 0.6f), "Rare Material with no material income: nothing to unbalance");
+             // v0.24: Rare Material takes the Jamming room only when material-bound.
+             Check(SlotPolicy.RareMaterialTakesSlot(true, true, false), "material-bound: takes the reserved slot (m32 Corona T26)");
+             Check(!SlotPolicy.RareMaterialTakesSlot(true, false, false), "not material-bound: the Jamming room stays");
+@@ -1871,6 +1877,17 @@ namespace InterplanetaryAI.Tests
+             Check(!EconomyDirector.IsMaterialBound(1661, 0, 121, 8896, 0.2f, 0.1f, 600), "no budget recorded last turn: not bound");
+ 
+             // Extraction first: up to the share, only below the sustainable material income.
++            // v0.25: energy binds (match 33 Core: 25 of 2,175 energy left at T16 with 20k material banked at T17).
++            Check(EconomyDirector.IsEnergyBound(25, 2175, true, 0.1f), "1% of energy left in material glut: energy binds");
++            Check(EconomyDirector.IsEnergyBound(217, 2175, true, 0.1f) && !EconomyDirector.IsEnergyBound(218, 2175, true, 0.1f), "the 10% line: 217 binds, 218 does not");
++            Check(!EconomyDirector.IsEnergyBound(1955, 3655, true, 0.1f), "m33 Core T15, 53% unspent: energy does not bind");
++            Check(!EconomyDirector.IsEnergyBound(25, 2175, false, 0.1f), "energy spent with no material glut: not energy-bound");
++            Check(!EconomyDirector.IsEnergyBound(25, 0, true, 0.1f), "no energy budget recorded last turn: not energy-bound");
++            Check(!EconomyDirector.IsEnergyBound(25, 2175, true, 0f), "energy-bound share 0 = off");
++            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 0) == 852, "power first: 40% of 2,130 energy");
++            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 800) == 52, "power first: 800 of it spent, 52 left");
++            Check(EconomyDirector.PowerFirstRoom(0.4f, 2130, 900) == 0, "power first: room used up");
++            Check(EconomyDirector.PowerFirstRoom(0f, 2130, 0) == 0 && EconomyDirector.PowerFirstRoom(0.4f, 0, 0) == 0, "power first: share 0 or no energy = none");
+             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 0, 6400f, 11700f) == 3113, "35% of 8,896 while income 6.4k < sustainable 11.7k");
+             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 3000, 6400f, 11700f) == 113, "3,000 of it spent: 113 left");
+             Check(EconomyDirector.ExtractionFirstRoom(0.35f, 8896, 0, 12000f, 11700f) == 0, "income at the sustainable rate: no extraction first");
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index 564df58..bbb2ae5 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -28,3 +28,7 @@ sstar-guard-off	Brain/Tempo.cs	return energyIncome * energyFactor <= maxEnergyPe
+ sstar-dry-blocks	Brain/Tempo.cs	if (maxEnergyPerMaterial <= 0f || materialIncome <= 0f) return true;	if (maxEnergyPerMaterial <= 0f) return true;	planet dry
+ rare-slot-ignores-bound	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return allowed && leavesJammingRoom;	takes the reserved slot
+ rare-slot-ignores-allowed	Brain/Tempo.cs	return allowed && (materialBound || leavesJammingRoom);	return materialBound || leavesJammingRoom;	not allowed (cap or timing)
++energy-bound-ignores-glut	Brain/Director.cs	if (maxLeftShare <= 0f || lastEnergyBudget <= 0 || !materialGlut) return false;	if (maxLeftShare <= 0f || lastEnergyBudget <= 0) return false;	no material glut
++energy-bound-always	Brain/Director.cs	return lastEnergyLeft <= maxLeftShare * lastEnergyBudget;	return true;	53% unspent
++power-first-room-ignores-spent	Brain/Director.cs	return Math.Max(0, (int)(share * turnStartEnergy) - Math.Max(0, spentThisTurn));	return Math.Max(0, (int)(share * turnStartEnergy));	800 of it spent
++rare-balance-off	Brain/Tempo.cs	return energyIncome * energyFactor >= minEnergyPerMaterial * materialIncome * materialFactor;	return true;	second copy
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 2af1a5e..1e75293 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -20,6 +20,9 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
+ LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
+ WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
+ LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
++GLUT_MIN = 5000     # v0.25 I11: smallest bank that counts
++GLUT_RATIO = 2.0    # v0.25 I11: bank against the turn's energy
++GLUT_LIMIT = 4      # v0.25 I11: most such AI-turns through T26 in a match
+ IDLE_BOUND_ENERGY = 10000  # v0.24 I10: unspent energy at the end of a material-bound turn that counts as idle
+ IDLE_BOUND_LIMIT = 2       # v0.24 I10: most such AI-turns in a match
+ EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
+@@ -196,6 +199,21 @@ def evaluate(rows, human="jogi", only=None):
+         gate(res, "I10 idle energy while material-bound", "UNTESTED", "before v0.24 (this log: %s)" % idle_detail)
+     else:
+         gate(res, "I10 idle energy while material-bound", "PASS" if len(idle) <= IDLE_BOUND_LIMIT else "FAIL", idle_detail)
++    # v0.25 (I11): material banked while energy is short. An economy record counts through T26 when the bank holds at least
++    # GLUT_MIN material and GLUT_RATIO x the turn's energy. Baselines: match 31 had 13, match 32 had 7, match 33 had 9.
++    # Predeclared 2026-11-14 before the first v0.25 match.
++    v25 = [r for r in inits if build_version(r.get("build")) >= (0, 25)]
++    deep = [r for r in rows if r.get("e") == "economy" and r.get("ai") in ais and r.get("t", 99) <= 26
++            and r.get("material", 0) >= GLUT_MIN and r.get("material", 0) >= GLUT_RATIO * max(1, r.get("energy", 0))]
++    deep_detail = "%d AI-turns (limit %d; matches 31-33 had 13, 7, 9) %s" % (len(deep), GLUT_LIMIT, ["%s T%s" % (r["ai"], r["t"]) for r in deep][:10])
++    if not v25:
++        gate(res, "I11 material banked while energy is short", "UNTESTED", "before v0.25 (this log: %s)" % deep_detail)
++    else:
++        gate(res, "I11 material banked while energy is short", "PASS" if len(deep) <= GLUT_LIMIT else "FAIL", deep_detail)
++    pf = [r for r in rows if r.get("e") == "director" and r.get("ai") in ais and r.get("energyBound")]
++    if pf:
++        gate(res, "INFO power-first turns", "INFO", "%d energy-bound AI-turns, %d plants or upgrades bought first, %d energy" % (
++            len(pf), sum(r.get("powerFirstBought", 0) for r in pf), sum(r.get("powerFirstEnergy", 0) for r in pf)))
+     peak = {}
+     for r in rows:
+         if r.get("e") == "director" and r.get("ai") in ais:
+@@ -444,6 +462,15 @@ def selftest():
+     checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
+     checks.append(("build stamps parse as numbers", build_version("0.9.1+abc") < (0, 23) <= build_version("0.23.0+ef13964") < build_version("0.100.0") and build_version(None) == (0, 0)))
+     checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
++    i11 = "I11 material banked while energy is short"
++    v25init = dict(base[0], build="0.25.0+abc")
++    eco = lambda t, m, e: {"e": "economy", "ai": "X", "t": t, "material": m, "energy": e}
++    five = [eco(16, 15000, 3400), eco(17, 20000, 3300), eco(18, 26000, 3600), eco(19, 31000, 3600), eco(20, 37000, 3600)]
++    checks.append(("5 deep-glut turns FAIL I11", status([v25init, base[1]] + five + [base[2], base[3]], i11) == "FAIL"))
++    checks.append(("4 deep-glut turns PASS I11", status([v25init, base[1]] + five[:4] + [base[2], base[3]], i11) == "PASS"))
++    checks.append(("a bank under twice the energy does not count for I11", status([v25init, base[1]] + five[:4] + [eco(20, 7000, 3600), base[2], base[3]], i11) == "PASS"))
++    checks.append(("glut after T26 does not count for I11", status([v25init, base[1]] + five[:4] + [eco(27, 37000, 3600), base[2], base[3]], i11) == "PASS"))
++    checks.append(("I11 is UNTESTED before v0.25", status([base[0], base[1]] + five + [base[2], base[3]], i11) == "UNTESTED"))
+     i10 = "I10 idle energy while material-bound"
+     v24init = dict(base[0], build="0.24.0+abc")
+     bound = lambda t, e: dict(base[1], t=t, materialBound=True, energyLeft=e)

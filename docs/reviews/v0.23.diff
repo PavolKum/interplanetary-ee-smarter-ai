@@ -1,0 +1,252 @@
+diff --git a/AI/Brain/Memory.cs b/AI/Brain/Memory.cs
+index fc3baf6..369c9e9 100644
+--- a/AI/Brain/Memory.cs
++++ b/AI/Brain/Memory.cs
+@@ -208,6 +208,7 @@ namespace InterplanetaryAI.Brain
+     public sealed class StrikeCandidate
+     {
+         public bool IsCity;
++        public bool IsPower;       // v0.23: an energy-producing building (not a city, not a weapon)
+         public bool Shadow;
+         public float Durability;   // population for cities, HP otherwise
+         public float Allocated;    // damage already reserved on it this volley
+@@ -218,21 +219,37 @@ namespace InterplanetaryAI.Brain
+         // Cities first unless the weapon share draw says otherwise: among targets not yet full, the one with the least
+         // durability left after reservations (finish kills first). When every target of a kind is full, the least
+         // over-reserved one of that kind. -1 when there are no candidates.
+-        public static int Pick(IList<StrikeCandidate> candidates, float overkill, bool preferWeapon)
++        // v0.23: `preferPower` (its own share draw, checked first) picks the weakest visible power plant. Community
++        // advice with the most independent sources, and what the human does to the AI (m30: Pris 26.5k -> 3.7k energy).
++        // With no candidate of the preferred kind the order is city, weapon, power.
++        public static int Pick(IList<StrikeCandidate> candidates, float overkill, bool preferWeapon, bool preferPower = false)
+         {
+-            int city = Best(candidates, true, overkill), weapon = Best(candidates, false, overkill);
++            int city = Best(candidates, 0, overkill), weapon = Best(candidates, 1, overkill), power = Best(candidates, 2, overkill);
++            if (preferPower && power >= 0) return power;
+             if (preferWeapon && weapon >= 0) return weapon;
+-            return city >= 0 ? city : weapon;
++            return city >= 0 ? city : weapon >= 0 ? weapon : power;
+         }
+ 
+-        private static int Best(IList<StrikeCandidate> candidates, bool cities, float overkill)
++        // v0.23: one draw in [0,1) decides the preferred kind: power below powerShare, then weapon, else city.
++        public static int Kind(double draw, float powerShare, float weaponShare)
++        {
++            if (draw < powerShare) return 2;
++            return draw < powerShare + weaponShare ? 1 : 0;
++        }
++
++        private static int KindOf(StrikeCandidate c)
++        {
++            return c.IsCity ? 0 : c.IsPower ? 2 : 1;
++        }
++
++        private static int Best(IList<StrikeCandidate> candidates, int kind, float overkill)
+         {
+             int open = -1, full = -1;
+             float openLeft = float.MaxValue, fullOver = float.MaxValue;
+             for (int i = 0; i < candidates.Count; i++)
+             {
+                 StrikeCandidate c = candidates[i];
+-                if (c == null || c.IsCity != cities || c.Durability <= 0f) continue;
++                if (c == null || KindOf(c) != kind || c.Durability <= 0f) continue;
+                 float left = c.Durability * Math.Max(1f, overkill) - c.Allocated;
+                 if (left > 0f)
+                 {
+diff --git a/AI/InterplanetaryAI.csproj b/AI/InterplanetaryAI.csproj
+index 1415dbb..d4aec54 100644
+--- a/AI/InterplanetaryAI.csproj
++++ b/AI/InterplanetaryAI.csproj
+@@ -8,7 +8,7 @@
+     <Nullable>disable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+-    <Version>0.22.0</Version>
++    <Version>0.23.0</Version>
+     <DebugType>portable</DebugType>
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+     <!-- Same as QoL: without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
+diff --git a/AI/Patches.cs b/AI/Patches.cs
+index 7e68422..303308d 100644
+--- a/AI/Patches.cs
++++ b/AI/Patches.cs
+@@ -860,8 +860,14 @@ namespace InterplanetaryAI
+                 ledger = VolleyLedger(me.PlayerID, GameManager.CurrentTurn);
+                 AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.City), true, ledger, buildings, candidates);
+                 AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.Weapon), false, ledger, buildings, candidates);
+-                bool preferWeapon = !StrategyPatches.PrecisionStrike(me.PlayerID) && Plugin.Rng.NextDouble() < Plugin.WeaponBuildingShare.Value;
+-                pick = VolleyPlanner.Pick(candidates, Plugin.VolleyOverkill.Value, preferWeapon);
++                // v0.23: visible energy producers as a third kind (the same visibility rule as cities and weapons).
++                int firstPower = candidates.Count;
++                if (Plugin.PowerBuildingShare.Value > 0f)
++                    AddStrikeCandidates(me, enemy.BuildingHandler.GetBuildingsByType(BaseBuilding.BuildingFunctionalityType.YieldEnergy), false, ledger, buildings, candidates);
++                for (int i = firstPower; i < candidates.Count; i++) candidates[i].IsPower = true;
++                int kind = StrategyPatches.PrecisionStrike(me.PlayerID) ? 0
++                    : VolleyPlanner.Kind(Plugin.Rng.NextDouble(), Plugin.PowerBuildingShare.Value, Plugin.WeaponBuildingShare.Value);
++                pick = VolleyPlanner.Pick(candidates, Plugin.VolleyOverkill.Value, kind == 1, kind == 2);
+                 if (pick < 0)
+                 {
+                     // v0.16 (Sol v0.16 F1): native fallback picks among non-Invisible cities (Shadow included). Use the
+@@ -936,7 +942,7 @@ namespace InterplanetaryAI
+                     .Str("weapon", weapon != null ? WeaponKey(weapon) : "").Str("wid", weapon != null && weapon.WeaponData != null ? weapon.WeaponData.id.Value : ""); // Sol v0.15 #10
+                 if (target != null && c != null)
+                 {
+-                    j.Str("building", c.IsCity ? "city" : "weapon").Str("id", target.ObjectId.ToString()).Str("seen", c.Shadow ? "shadow" : "visible")
++                    j.Str("building", c.IsCity ? "city" : c.IsPower ? "power" : "weapon").Str("id", target.ObjectId.ToString()).Str("seen", c.Shadow ? "shadow" : "visible")
+                         .Int("durability", (int)c.Durability).Int("allocatedBefore", (int)c.Allocated).Int("damage", (int)damage);
+                 }
+                 else
+diff --git a/AI/Plugin.cs b/AI/Plugin.cs
+index 09f9e54..25e5480 100644
+--- a/AI/Plugin.cs
++++ b/AI/Plugin.cs
+@@ -24,7 +24,7 @@ namespace InterplanetaryAI
+     {
+         public const string GUID = "pavol.interplanetary.ai";
+         public const string NAME = "Interplanetary EE: Smarter AI";
+-        public const string VERSION = "0.22.0";
++        public const string VERSION = "0.23.0";
+ 
+         internal static ManualLogSource Log;
+ 
+@@ -44,6 +44,7 @@ namespace InterplanetaryAI
+         internal static ConfigEntry<bool> FireMisses;
+         internal static ConfigEntry<bool> SmartStrikes;
+         internal static ConfigEntry<float> WeaponBuildingShare;
++        internal static ConfigEntry<float> PowerBuildingShare;       // v0.23
+         internal static ConfigEntry<bool> DecisionLog;
+         internal static ConfigEntry<bool> SuperweaponSavings;
+         internal static ConfigEntry<float> SaveShare;
+@@ -452,6 +453,8 @@ namespace InterplanetaryAI
+                 "Guided second-phase strikes go for the visible city closest to destruction instead of a random visible building.");
+             WeaponBuildingShare = Config.Bind("Strikes", "WeaponBuildingShare", 0.25f,
+                 "Chance a guided strike goes for the weakest visible weapon building instead of a city.");
++            PowerBuildingShare = Config.Bind("Strikes", "PowerBuildingShare", 0.5f,
++                "v0.23: chance a guided strike goes for the weakest visible energy-producing building (drawn first; WeaponBuildingShare comes out of the rest). The human wins by cutting the AI's power (m30: 26.5k -> 3.7k energy), and the AI never did the same. 0 = v0.22 behaviour.");
+ 
+             SuperweaponSavings = Config.Bind("Economy", "SuperweaponSavings", true,
+                 "Once a superweapon is unlocked, save toward it and buy it (the native AI never saves, so it never builds one).");
+@@ -716,8 +719,8 @@ namespace InterplanetaryAI
+                 "v0.16 item 1: most simultaneous Electromagnetic Jamming projects (science x1.25 global each, 4 turns). Lane A's provisional ceiling, adopted by the facilitator.");
+             JammingMinPlanScience = Config.Bind("Director", "JammingMinPlanScience", 1500,
+                 "v0.16 item 1: Jamming is bought only while at least this much research-plan science remains.");
+-            WarFallbackTurn = Config.Bind("Director", "WarFallbackTurn", 20,
+-                "v0.16 item 4: war starts at WarFromTurn only when Orbital Assembly is researched and energy income is at least WarMinIncome; otherwise at this turn (v0.15 behaviour).");
++            WarFallbackTurn = Config.Bind("Director", "WarFallbackTurn", 17,
++                "v0.16 item 4: war starts at WarFromTurn only when Orbital Assembly is researched and energy income is at least WarMinIncome; otherwise at this turn. v0.23 (council I8): 20 -> 17. The human's Experimental Matter Control opening lands about T19 and relies on a quiet AI to T20 (m30: 7-9 defenses at T17-T18).");
+             WarMinIncome = Config.Bind("Director", "WarMinIncome", 12000, "v0.16 item 4: energy income needed for the early war start (WarFromTurn).");
+             IntelBudgetShare = Config.Bind("Director", "IntelBudgetShare", 0.1f,
+                 "v0.16 item 5: intel construction and upgrade energy stays within this share of the energy credited so far (upkeep logged separately). Replaces the unconditional unseen-city escalation (Pavol's P2: no enemy city count is used).");
+@@ -808,6 +811,12 @@ namespace InterplanetaryAI
+                 if (IntelBatch.Value == 3) { IntelBatch.Value = 8; Log.LogInfo("IntelBatch: 3 -> 8 (once; now the cap of a budget-sized batch)."); }
+                 migrated.Value = "0.16.1";
+             }
++            if (migrated.Value == "0.16.1")
++            {
++                // v0.23 (council I8): the unchanged default moves once.
++                if (WarFallbackTurn.Value == 20) { WarFallbackTurn.Value = 17; Log.LogInfo("WarFallbackTurn: 20 -> 17 (once)."); }
++                migrated.Value = "0.23";
++            }
+ 
+             EnableLasers = Config.Bind("Lasers", "EnableLasers", false,
+                 "EXPERIMENTAL. Let the AI build and fire Laser / EMP Laser / Solar Laser. The game's own AI laser code was switched off by its developers and has bugs (crash on no target, wrong building aimed); this installs fixes for both plus a bypass at end of turn. Needs a game restart. Try it in a throwaway match first.");
+diff --git a/AI/Tests/Program.cs b/AI/Tests/Program.cs
+index 390d396..077f1c4 100644
+--- a/AI/Tests/Program.cs
++++ b/AI/Tests/Program.cs
+@@ -358,6 +358,27 @@ namespace InterplanetaryAI.Tests
+             c1.Allocated = 800;
+             Check(VolleyPlanner.Pick(list, 1.25f, false) == 0, "all cities full: the least over-reserved (450-375=75 vs 800-750=50 -> city 600)");
+             Check(VolleyPlanner.Pick(new List<StrikeCandidate>(), 1.25f, false) == -1, "no candidates: -1 (native)");
++
++            // v0.23: power plants as a third kind of guided-strike target.
++            var s1 = new StrikeCandidate { IsCity = true, Durability = 600 };
++            var g1 = new StrikeCandidate { Durability = 330 };
++            var p1 = new StrikeCandidate { IsPower = true, Durability = 400 };
++            var p2 = new StrikeCandidate { IsPower = true, Durability = 250 };
++            var mixed = new List<StrikeCandidate> { s1, g1, p1, p2 };
++            Check(VolleyPlanner.Pick(mixed, 1.25f, false, true) == 3, "the power draw picks the weakest power plant");
++            Check(VolleyPlanner.Pick(mixed, 1.25f, true, false) == 1, "the weapon draw still picks the weapon, not a plant");
++            Check(VolleyPlanner.Pick(mixed, 1.25f, false, false) == 0, "no draw: the city");
++            Check(VolleyPlanner.Pick(new List<StrikeCandidate> { s1, g1 }, 1.25f, false, true) == 0, "power drawn but none visible: the city");
++            Check(VolleyPlanner.Pick(new List<StrikeCandidate> { p1 }, 1.25f, false, false) == 0, "only a plant visible: the plant");
++            p2.Allocated = 320;
++            Check(VolleyPlanner.Pick(mixed, 1.25f, false, true) == 2, "250 x 1.25 reserved on the weak plant: the next plant");
++            Check(VolleyPlanner.Kind(0.49, 0.5f, 0.25f) == 2 && VolleyPlanner.Kind(0.5, 0.5f, 0.25f) == 1
++                && VolleyPlanner.Kind(0.74, 0.5f, 0.25f) == 1 && VolleyPlanner.Kind(0.75, 0.5f, 0.25f) == 0, "share draw: power < 0.5, weapon < 0.75, else city");
++            Check(VolleyPlanner.Kind(0.1, 0f, 0.25f) == 1 && VolleyPlanner.Kind(0.3, 0f, 0.25f) == 0, "power share 0 = the v0.22 draw");
++
++            // v0.23 (council I8): the fallback war turn moves from 20 to 17.
++            Check(WarStart.Turn(16, 17, false, 5000f, 12000f) == 17, "fallback 17: war at T17 without Orbital Assembly");
++            Check(WarStart.Turn(16, 17, true, 12000f, 12000f) == 16, "fallback 17: the fast path stays T16");
+             Check(VolleyPlanner.Pick(new List<StrikeCandidate> { new StrikeCandidate { IsCity = true, Durability = 0 } }, 1.25f, false) == -1, "a dead city is no target");
+             // v0.14.1 T22: 8 Missiles (200) at 11 visible weapons of 330 HP all went at one; now at most 3 per weapon.
+             var weapons = new List<StrikeCandidate>();
+diff --git a/AI/tools/mutants.tsv b/AI/tools/mutants.tsv
+index cc3f6fd..d980c8d 100644
+--- a/AI/tools/mutants.tsv
++++ b/AI/tools/mutants.tsv
+@@ -20,3 +20,6 @@ medium-widen-early	Brain/Coverage.cs	if (triedSteps >= widenAfter) continue;	if
+ waterfirst-off	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return false;	only offshore mines unpowered
+ waterfirst-mixed	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredWater > 0;	one unpowered land building
+ waterfirst-idle	Brain/Coverage.cs	return unpoweredWater > 0 && unpoweredLand == 0;	return unpoweredLand == 0;	nothing unpowered
++power-draw-off	Brain/Memory.cs	if (preferPower && power >= 0) return power;	;	the power draw picks the weakest power plant
++power-as-weapon	Brain/Memory.cs	return c.IsCity ? 0 : c.IsPower ? 2 : 1;	return c.IsCity ? 0 : 1;	the weapon draw still picks the weapon
++kind-draw-order	Brain/Memory.cs	if (draw < powerShare) return 2;	if (draw < powerShare) return 1;	share draw
+diff --git a/AI/tools/verify_gates.py b/AI/tools/verify_gates.py
+index 6a63583..4fe7388 100644
+--- a/AI/tools/verify_gates.py
++++ b/AI/tools/verify_gates.py
+@@ -19,6 +19,8 @@ MAX_HOLD_BASELINE = 3 / 186.0  # max-hold share of war strategy records, matches
+ LAND_GIVEUP_BASELINE = 114 / 159.0  # v0.21 I9: land placements given up per director record, matches 27-28 (v0.20)
+ WATER_ONLY = {"bui_OffshoreMine", "bui_FloatingPlant"}
+ LAND_PLANTS = {"bui_SolarPlant", "bui_NuclearPlant"}
++EARLY_WAR_BASELINE = 88.0  # v0.23 I8: weapons aimed at the human on fired volleys through T26, mean per smart AI, matches 28-30
++EARLY_WAR_TARGET = 110.0   # predeclared 2026-11-11: +25% on the baseline
+ STRANDED_LIMIT = 1  # v0.22 I9b (Gemini v0.22 #5): land plants given up with only water anchors, per match (m29: 7)
+ 
+ 
+@@ -159,6 +161,28 @@ def evaluate(rows, human="jogi", only=None):
+     else:
+         gate(res, "I9b land plants stranded at sea", "UNTESTED", "before v0.22")
+ 
++    # v0.23 (council I8): earlier war. Primary metric: weapons aimed at the human on fired volleys through T26 (the firing
++    # plan; "first volley earlier" alone is an identity), mean per smart AI. Predeclared 2026-11-11 before the first match.
++    v23 = [r for r in inits if str(r.get("build", "")) >= "0.23"]
++    fires = [r for r in rows if r.get("e") == "fire" and r.get("ai") in ais and r.get("firingHits", 0) + r.get("firingMisses", 0) > 0]
++    early = [r for r in fires if r["t"] <= 26]
++    aimed = sum((r.get("primaryByTarget") or {}).get(human, 0) for r in early) / max(1, len(ais))
++    first = min([r["t"] for r in fires if (r.get("primaryByTarget") or {}).get(human, 0) > 0] or [0])
++    last_t = max([r.get("t", 0) for r in rows if isinstance(r.get("t"), int)] or [0])
++    if not v23:
++        gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "before v0.23 (this log: %.0f per AI, first volley T%d)" % (aimed, first))
++    elif last_t < 26:
++        gate(res, "I8 weapons aimed at the human by T26", "UNTESTED", "the match ended before T26")
++    else:
++        gate(res, "I8 weapons aimed at the human by T26", "PASS" if aimed >= EARLY_WAR_TARGET else "FAIL",
++             "%.0f per AI (target %.0f, baseline %.0f); first volley at the human T%d" % (aimed, EARLY_WAR_TARGET, EARLY_WAR_BASELINE, first))
++    strikes = [r for r in rows if r.get("e") == "strike" and r.get("ai") in ais]
++    if strikes:
++        kinds = defaultdict(int)
++        for r in strikes:
++            kinds[r.get("building")] += 1
++        gate(res, "INFO guided strikes by target kind", "INFO", str(dict(kinds)))
++
+     # I2 retaliation latch: no war -> peace after a latch, per AI; opportunity = an AI that latched
+     latched_ais, flips, drops = 0, [], []
+     for ai in ais:
+@@ -385,6 +409,14 @@ def selftest():
+     i9 = "I9 land placements given up per AI-turn"
+     many = [base[0], dict(base[1], placeSearchesStarted=0, placementFailures={"bui_SolarPlant": 3}), base[2], base[3]]
+     checks.append(("3 solar given up in 1 AI-turn FAILs I9", status(many, i9) == "FAIL"))
++    i8 = "I8 weapons aimed at the human by T26"
++    v23init = dict(base[0], build="0.23.0+abc")
++    vol = lambda t, n: {"e": "fire", "ai": "X", "t": t, "firingHits": n, "firingMisses": 0, "primaryByTarget": {"jogi": n}}
++    late = [v23init, base[1], base[2], base[3], vol(24, 20), vol(25, 20), dict(base[2], t=27)]
++    checks.append(("40 aimed by T26 FAILs I8", status(late, i8) == "FAIL"))
++    checks.append(("120 aimed by T26 PASSes I8", status(late + [vol(19, 40), vol(20, 40)], i8) == "PASS"))
++    checks.append(("volleys after T26 do not count for I8", status(late + [vol(27, 100)], i8) == "FAIL"))
++    checks.append(("I8 is UNTESTED before v0.23", status([base[0], base[1], base[2], base[3], vol(20, 200), dict(base[2], t=27)], i8) == "UNTESTED"))
+     i9b = "I9b land plants stranded at sea"
+     strand = lambda i: {"e": "place-search", "ai": "X", "t": 12, "searchId": i, "outcome": "gave-up", "building": "bui_SolarPlant", "filtered": 100, "noSameMedium": 100}
+     wet = dict(base[1], placeSearchesStarted=1, unpoweredWater=3, unpoweredLand=0)
