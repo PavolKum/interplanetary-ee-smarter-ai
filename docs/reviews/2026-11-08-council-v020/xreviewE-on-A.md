@@ -69,10 +69,10 @@ Reviewing lane A turned up three defects in `laneE.md`. I have not edited it; th
 
 ## 7. Reproduction
 
-Run from `C:\Users\pavol\Repos_Local\interplanetary-mods` (read-only). Lane A's own R1-R7 commands were re-run in equivalent form and match their stated outputs
+Run from `.` (read-only). Lane A's own R1-R7 commands were re-run in equivalent form and match their stated outputs
 (`36 {'placed': 10, 'gave-up': 25, 'no-deficit': 1} 45000 18412 25316`; `[(17, 865.274), (18, 605.691), (19, 528.984), (20, 641.189)]`;
 `[('Zenon', 6444), ('Donnels', 11694), ('Sarai', 7344)]`; Ash director T33/35/36/37; commits 16/17, 17/17, 16/17; T23 `42 {...}`; 650/995; `[('Ash', 203, 43), ('Hawking', 26, 35)]`).
-My scripts (scratch dir `C:\Users\pavol\AppData\Local\Temp\claude\f7ed064ede66cb0e\7f41b2d4-b65d-48c7-ad45-5f629c9dc1c0\scratchpad\`): `matcross.py` (idle x cap x material cross-tab),
+My scripts (scratch dir `<scratchpad>\`): `matcross.py` (idle x cap x material cross-tab),
 `atcapmat.py`, `cover2.py` (per-AI give-up causes), `rerouteshare.py`, `sd.py` (found/live variance), plus a direct re-derivation script for R1-R5 and the CSV checks run inline.
 Unknowns: whether Railguns are available from T1 (inferred); the cause behind `unplaced`; whether saves exist for matched-state comparisons; realized damage per volley.
 

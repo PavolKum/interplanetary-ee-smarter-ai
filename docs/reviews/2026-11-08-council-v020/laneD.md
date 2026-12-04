@@ -192,7 +192,7 @@ so that a null result redirects the roadmap to volume (5) rather than to placeme
 
 ## 7. Reproduction and unknowns
 
-Commands run (Git Bash, repo root `C:\Users\pavol\Repos_Local\interplanetary-mods`; scripts lived in the session
+Commands run (Git Bash, repo root `.`; scripts lived in the session
 scratchpad and only read and print):
 
 - Head: `git log --oneline -1` -> `4d7c160`.

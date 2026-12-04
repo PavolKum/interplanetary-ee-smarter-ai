@@ -1,7 +1,7 @@
 # Lane E (Sonnet 5.5): verification, risk and cost, for v0.20-v0.22
 
 Read-only pass. Nothing in the repository was edited, built, installed, tested or committed. All analysis scripts live
-in my scratch directory outside the repo (`C:\Users\pavol\AppData\Local\Temp\claude\f7ed064ede66cb0e\7f41b2d4-b65d-48c7-ad45-5f629c9dc1c0\scratchpad\`);
+in my scratch directory outside the repo (`<scratchpad>\`);
 the central one is reproduced in section 7 because Temp is not durable.
 
 ## 1. Scope and frozen target
@@ -272,7 +272,7 @@ queue actually had, which would shift some "material-starved" turns toward place
 
 ## 7. Reproduction and unknowns
 
-**Commands run (all read-only).** From `C:\Users\pavol\Repos_Local\interplanetary-mods`: `git rev-parse HEAD`, `git log --oneline`,
+**Commands run (all read-only).** From `.`: `git rev-parse HEAD`, `git log --oneline`,
 `git check-ignore -v docs/playtests/data/v019m26-ai-decisions.jsonl`, `grep -n` for the cited lines. Python analysis, each a file in my scratch
 directory: `schema.py`, `timeline.py v019m26 Ash`, `cap.py`, `idle.py`, `idle2.py`, `idlemat.py`, `plateau.py`, `foundsteps.py`, `facing.py`,
 `stops.py`, `stopangle.py`, `budget.py`, `flip.py`, `placefail.py`, `cover.py`, `aband.py`, `pfai.py`, `unpow.py`, `dest.py`, `tele.py`,
@@ -280,7 +280,7 @@ directory: `schema.py`, `timeline.py v019m26 Ash`, `cap.py`, `idle.py`, `idle2.p
 
 ```python
 import json, collections
-D = r"C:\Users\pavol\Repos_Local\interplanetary-mods\docs\playtests\data"
+D = r"docs\playtests\data"
 def load(m):
     return [json.loads(l) for l in open(D + "\\" + m + "-ai-decisions.jsonl", encoding="utf-8") if l.strip()]
 tot = idle = cap = mat = 0
