@@ -10,6 +10,8 @@
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Version>0.28.0</Version>
     <DebugType>portable</DebugType>
+    <!-- Keep the local checkout path out of the PDB path embedded in the released DLL. -->
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <!-- Without this MSBuild refuses to resolve Assembly-CSharp (MSB3258). -->
     <_FindDependencies>false</_FindDependencies>

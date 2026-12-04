@@ -12,6 +12,7 @@ docs/playtests/data/
 decompiled/
 docs/ruleset/
 docs/original-mechanics.md
+docs/reviews/*.log
 **/*.err
 release/
 docs/reviews/**/*.err

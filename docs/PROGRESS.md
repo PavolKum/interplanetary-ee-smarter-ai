@@ -87,7 +87,7 @@ The human won the first 24 matches; the Smarter AI won match 25 (v0.19.0, three 
 - **Three-player dynamics matter.** Scoring by visible economy turned the two AIs on each other in v0.9.1 and v0.10.1
   while the human grew.
 
-## Before going public
+## Game code and data
 
-`decompiled/` (game source, copyrighted) is in this repository's history, and `docs/ruleset/` holds extracted game data.
-A public repository must be a clean export without them, not a push of this history.
+This public repository contains no game code or game data. Notes that cite `decompiled/...` or `docs/ruleset/` refer to
+the author's local reference copy, which is not part of this repository or its history.

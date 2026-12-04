@@ -4,7 +4,7 @@ A BepInEx mod that replaces the computer opponents in *Interplanetary: Enhanced 
 plays to win and fights fair. It sees only what its own intel shows, aims with measured human-like accuracy and gets no
 resource bonuses. It builds its economy, researches, defends and strikes the way a strong human player does. Each
 version is tested in logged human-vs-AI matches, and every change is reviewed by an LLM against the logs and the code
-before it ships. It is still losing: it has won 1 of 29 matches so far.
+before it ships. It is still losing: it has won 1 of 37 matches so far.
 
 ## Download
 
@@ -45,7 +45,7 @@ Ion defense) are handled; most testing was done on the Enhanced ruleset.
 
 ## Scoreboard
 
-Human 28 wins, Smarter AI 1 win, through match 29. The AI's win was match 25 (v0.19.0, three Smarter AIs, with the
+Human 36 wins, Smarter AI 1 win, through match 37. The AI's win was match 25 (v0.19.0, three Smarter AIs, with the
 human trying an experimental nukes-only offense). Matches 7 and 8 were human wins with no notes recorded. Every match,
 what that version tried and why it still lost: [docs/PROGRESS.md](docs/PROGRESS.md). Per-match notes are in
 [docs/playtests/](docs/playtests/), reviews in [docs/reviews/](docs/reviews/).
@@ -62,6 +62,7 @@ Restart the game after a change. The main options:
 | `[Accuracy] AccuracyByLevel` | `0.4,0.7,0.7,0.7` | Planned hit share per level, lowest first. |
 | `[Strikes] GuidedAccuracy` | `0.85` | Planned hit rate for guided weapons (Missile, Nuclear Missile). |
 | `[Accuracy] FireMisses` | `true` | Fire planned misses as near-misses (off = hold them and save the firing cost). |
+| `[Lasers] EnableLasers` | `false` | Experimental: the Smarter AI also researches, builds and fires lasers. Takes effect only when `SmartLevels` lists every level (`0,1,2,3`), so the original AIs stay untouched. Played in test matches only. |
 | `[Logging] DecisionLog` | `true` | Write the per-turn decision log used for bug reports. |
 
 Known behaviour: on firing turns the AI searches for trajectories for up to 40 seconds (the game uses 20,

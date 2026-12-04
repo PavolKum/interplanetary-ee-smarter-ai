@@ -1,11 +1,91 @@
 # Changelog
 
 One entry per version, newest first. Match results are in [docs/PROGRESS.md](docs/PROGRESS.md); per-match notes in
-`docs/playtests/`, reviews and their dispositions in `docs/reviews/`. Dates are commit dates.
+`docs/playtests/`, reviews in `docs/reviews/`. Dispositions of the reviews are `*-disposition.md` files there up to
+v0.20 and the commit messages from v0.21. Dates are commit dates.
+
+## v0.28.0 - 2026-11-22
+
+Played in one match so far, with lasers switched on (match 37: human won at T43).
+
+- Research order before the war: the technology for Telescope Arrays becomes urgent 4 turns before the war turn and
+  whenever the AI is blind at war (`[Research] SightLeadTurns`), ahead of counter research and, with lasers on, the laser
+  and shield technologies. An urgent research target that fails 3 times is dropped.
+- With lasers on (`[Lasers] EnableLasers`, still off by default):
+  - lasers join the weapon mix and count toward the 45-weapon cap; their purchase score is raised x1.5 like guided
+    weapons (`LaserPrecisionFactor`), and no laser is bought while the committed target is shielded;
+  - Shield Defense is researched right after the laser technology and weighs more among defenses bought with no known
+    threat (`LaserShieldBlindWeight`);
+  - lasers stop firing at a target whose defenses stop them (`LaserShieldMinPass`), keep a few probe shots to notice when
+    the shields go down (`LaserProbeCount`), and follow the committed target, else any unshielded enemy in reach
+    (`LaserAllowFallback`);
+  - an idle laser releases its firing energy and no longer holds up the end of the turn.
+- The fire log counts lasers separately, so the volley gate no longer fails on laser shots.
+- Terra review, three rounds: ship with lasers off; with lasers on, fit for test matches.
+
+## v0.27.0 - v0.27.2 - 2026-11-15
+
+- Lasers made testable behind `[Lasers] EnableLasers` (off by default). As before, they install only when
+  `[General] SmartLevels` covers every level, so the original AIs are never changed. With lasers on, the laser
+  technology is researched from T12 (`LaserResearchFromTurn`; from v0.27.1 as urgent research after counter research),
+  and lasers fire at war at targets they found.
+- `[Lasers] LasersOnly`: a test switch under which the AI buys no weapon but lasers.
+- v0.27.1: held war turns keep the lasers' firing energy reserved; lasers stay out of the accuracy rules and the volley
+  history; no laser is bought while the AI is blind.
+- v0.27.2: review fixes (intel refunds, a research preemption that queues nothing is given back).
+- Terra reviews of v0.27 and v0.27.1: fixes applied; lasers stayed off by default.
+- Match 35 (lasers only): human won at T38. Match 36 (lasers next to every other weapon): human won at T44.
+
+## v0.26.0 - 2026-11-15
+
+Not played on its own; first played as part of v0.27.2.
+
+- The intel bid keeps going while the AI is blind at war: a batch that brings more targets into view counts as a success,
+  its verdict comes after 1 turn (`[Director] IntelWarEvalTurns`), the stop-loss applies only once enough of the budget
+  is used, and up to 36 intel buildings are allowed (`MaxIntelBuildingsWar`). Match 34 had been blind on 10 of 14 war
+  turns with 84% of the intel budget unspent.
+- New gate I12 in `verify_gates.py`.
+
+## v0.25.0 - 2026-11-14
+
+- Power first while energy binds: when material piles up and last turn's energy was all spent, up to 40% of the turn's
+  energy goes to plants and energy upgrades before defenses and weapons (`[Director] PowerFirstShare`), until energy
+  income reaches 2.5x material income (`PowerFirstMaxEnergyPerMaterial`).
+- Rare Material balance guard: no further copy when it would leave energy income under 0.6x material income
+  (`RareMaterialMinEnergyPerMaterial`); one copy a turn.
+- New gate I11 in `verify_gates.py`.
+- Terra review: 6 findings, fixes applied.
+- Match 34 (1v1): human won at T34.
+
+## v0.24.0 - 2026-11-14
+
+- Weapon cap 45, up from 30 (`[Director] MaxWeapons`; an unchanged 30 in an existing config moves to 45 once).
+- SSTAR balance guard: another SSTAR only while energy income stays within 2.5x material income
+  (`SstarMaxEnergyPerMaterial`). Match 32 had stacked four and left 18-19k energy unspent for five turns.
+- A material-bound AI lets Rare Material take the slot it kept free for Jamming.
+- New gate I10 in `verify_gates.py`; Gemini review: 4 findings, one fix applied.
+- Match 33: human won at T42.
+
+## v0.23.1 - 2026-11-13
+
+- Guided strikes no longer read the hit points of cities. In v0.23.0 this threw an error, and guided strikes fell back
+  to the game's own targeting.
+- Match 32: the fix held (guided strikes, the first at a power plant); human won at T44.
+
+## v0.23.0 - 2026-11-11
+
+- Earlier war: the fallback war turn moves from T20 to T17 (`[Director] WarFallbackTurn`; an unchanged 20 in an existing
+  config moves once). A human opening that relies on a quiet AI until T20 now meets an AI at war.
+- Guided strikes at power plants: visible energy producers are a third target kind, chosen first half of the time
+  (`[Strikes] PowerBuildingShare`).
+- Rare Material whenever the AI is short of material, war included (still capped).
+- New gate I8 in `verify_gates.py`.
+- Gemini review: 4 findings, 3 fixes applied.
+- Match 31: human won at T47.
 
 ## v0.22.0 - 2026-11-08
 
-Not yet played in a match.
+Not played on its own (match 30 ran v0.21.0); its changes were first played as part of v0.23.0.
 
 - Floating plants for unpowered offshore buildings: when every unpowered building that can take a power line stands on
   water, a water plant is queued first and placed next to one of them, connected (`[Director] WaterPlantForWater`).
@@ -20,7 +100,7 @@ Not yet played in a match.
   placements with offshore mines in the anchor pool.
 - One log record per placement search (placed, gave up, still open).
 - Gemini review fixes: water anchors chosen by position, the search widens after 60 steps, stricter placement gate.
-- Match 29 (1v1): human won at T31.
+- Match 29 (1v1): human won at T31. Match 30: human won at T37.
 
 ## v0.20.0 - 2026-11-08
 
